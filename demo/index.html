@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Insight · 演示入口</title>
+<style>
+  :root { --ink:#101828; --muted:#667085; --line:#E4E7EC; --accent:#2F5BD1; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: #F5F6FA; color: var(--ink); padding: 32px 20px;
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { width: 100%; max-width: 720px; }
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -.01em; }
+  .sub { color: var(--muted); margin: 0 0 24px; font-size: 13px; }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  a.card {
+    display: block; padding: 20px; border-radius: 14px; text-decoration: none;
+    background: #fff; border: 1px solid var(--line); color: inherit;
+    transition: border-color .15s, transform .15s, box-shadow .15s;
+  }
+  a.card:hover { border-color: #B9C6E8; transform: translateY(-1px); box-shadow: 0 6px 18px rgba(16,24,40,.06); }
+  .tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #EEF3FE; color: var(--accent); margin-bottom: 10px; }
+  .card b { display: block; font-size: 15px; margin-bottom: 4px; }
+  .card span { color: var(--muted); font-size: 12.5px; }
+  .note { margin-top: 22px; color: #98A2B3; font-size: 12px; line-height: 1.8; }
+  @media (max-width: 620px) { .cards { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Insight · 演示入口</h1>
+  <p class="sub">以下均为只读演示数据，不会写入你的电脑，也不会影响本机已有数据。</p>
+  <div class="cards">
+    <a class="card" href="../index.html?demo=demo/demo-pack.json">
+      <span class="tag">数据问答</span>
+      <b>销售数据分析</b>
+      <span>1,012 行明细 · 维度对比与趋势结论</span>
+    </a>
+    <a class="card" href="../index.html?demo=demo/demo-fin.json">
+      <span class="tag">财务分析</span>
+      <b>制造企业财务分析</b>
+      <span>5 年报表 · 比率、画像、行业对比与估值</span>
+    </a>
+  </div>
+  <p class="note">
+    演示模式由「更多 → 打包为演示」导出，只包含主动导出的数据集快照；导入、编辑、删除等写操作会被禁用。<br>
+    需要用自己的数据时，请打开本地版（双击「启动应用.bat」）。
+  </p>
+</div>
+</body>
+</html>
