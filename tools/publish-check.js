@@ -179,18 +179,25 @@ async function checkOnline(local) {
   const parsed = parseUrl(OPT.url);
   const base = parsed.base;
 
-  let mismatch = [], unreachable = [], same = 0;
+  function eolNorm(buf) { return buf.toString('binary').replace(/\r\n/g, '\n'); }
+  let mismatch = [], eolOnly = [], unreachable = [], same = 0;
   for (const rel of local.files) {
     let r;
     try { r = await getOnline(base, session.cookie, rel); }
     catch (e) { unreachable.push(rel + '（' + e.message + '）'); continue; }
     if (r.status !== 200) { unreachable.push(rel + '（HTTP ' + r.status + '）'); continue; }
-    const localHash = sha256(fs.readFileSync(path.join(dir, rel)));
-    if (localHash === sha256(r.buf)) same++;
+    const localBuf = fs.readFileSync(path.join(dir, rel));
+    if (sha256(localBuf) === sha256(r.buf)) same++;
+    else if (eolNorm(localBuf) === eolNorm(r.buf)) eolOnly.push(rel);
     else mismatch.push(rel);
   }
-  check('online', '线上文件哈希与本地一致', mismatch.length === 0,
-    mismatch.length ? '内容不同：' + mismatch.join(', ') : same + ' 个文件逐一比对一致');
+  if (mismatch.length) {
+    add('online', '线上文件哈希与本地一致', 'FAIL', '内容不同：' + mismatch.join(', '));
+  } else if (eolOnly.length) {
+    add('online', '线上文件哈希与本地一致', 'WARN', same + ' 个一致；' + eolOnly.length + ' 个仅换行符不同（LF/CRLF，不影响运行，下次发布对齐）：' + eolOnly.slice(0, 4).join(', ') + (eolOnly.length > 4 ? ' 等' : ''));
+  } else {
+    add('online', '线上文件哈希与本地一致', 'PASS', same + ' 个文件逐一比对一致');
+  }
   check('online', '线上文件均可访问', unreachable.length === 0, unreachable.length ? '取不到：' + unreachable.join(', ') : '全部 HTTP 200');
 
   try {

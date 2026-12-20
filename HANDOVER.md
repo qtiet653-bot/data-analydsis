@@ -330,6 +330,8 @@ node tools/release-local.js --verify   # 发布后核验：等同完整运行 pu
 - 本地与远端分叉（无法 fast-forward）时停下，提示先手动 `git pull --rebase`。
 - 线上对比需要项目根目录的 `.publish-target`（不入库）；网络不通时加 `--no-online` 跳过。
 - 三步全部通过且线上与本地一致时，脚本会直接说「无需发布」。
+- 文件只差换行符（LF/CRLF）时，脚本与 publish-check 都会单独标出并记为提醒，不算失败；下次发布后自动对齐。
+- 仓库文本文件统一 LF（`.gitattributes` 的 `* text=auto eol=lf`，`.bat` 保持 CRLF）；本机 `core.autocrlf` 设为 `false`，否则检出会把工作区改写为 CRLF，导致与线上文件哈希不一致。
 
 ### 10.2 数据口径条与核对提示
 

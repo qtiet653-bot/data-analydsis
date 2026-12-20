@@ -156,7 +156,7 @@ async function stepOnlineDiff() {
   if (fs.existsSync(demoDir)) fs.readdirSync(demoDir).forEach(function (f) { list.push('demo/' + f); });
   const uniq = list.filter(function (v, i, a) { return a.indexOf(v) === i; });
 
-  const changed = [], added = [], same = [];
+  const changed = [], eolOnly = [], added = [], same = [];
   for (const rel of uniq) {
     if (!fs.existsSync(path.join(DIR, rel))) continue;
     let r;
@@ -165,20 +165,28 @@ async function stepOnlineDiff() {
     } catch (e) { line('  ' + BAD + '对比中断：' + e.message + RESET); return null; }
     if (r.status !== 200) { added.push(rel); continue; }
     const buf = Buffer.from(await r.arrayBuffer());
-    if (sha(buf) === sha(fs.readFileSync(path.join(DIR, rel)))) same.push(rel);
+    const local = fs.readFileSync(path.join(DIR, rel));
+    if (sha(buf) === sha(local)) same.push(rel);
+    else if (buf.toString('binary').replace(/\r\n/g, '\n') === local.toString('binary').replace(/\r\n/g, '\n')) eolOnly.push(rel);
     else changed.push(rel);
   }
 
-  line('  比对 ' + uniq.length + ' 个文件：相同 ' + same.length + '，有变化 ' + changed.length + '，线上缺失 ' + added.length);
+  line('  比对 ' + uniq.length + ' 个文件：相同 ' + same.length + '，内容有变化 ' + changed.length +
+    (eolOnly.length ? '，仅换行符不同 ' + eolOnly.length : '') + '，线上缺失 ' + added.length);
   changed.forEach(function (f) { line('    ' + WARN + '~ ' + RESET + f); });
+  eolOnly.forEach(function (f) { line('    ' + DIM + '≈ ' + f + '（仅换行符 LF/CRLF 不同，不影响功能）' + RESET); });
   added.forEach(function (f) { line('    ' + OK + '+ ' + RESET + f); });
 
-  if (!changed.length && !added.length) {
+  if (!changed.length && !eolOnly.length && !added.length) {
     line('  ' + OK + '线上已与本地一致，无需发布' + RESET);
-    return { changed: [], added: [] };
+    return { changed: [], eolOnly: [], added: [] };
   }
-  line('  ' + WARN + '以上文件需要发布后才会在线上生效' + RESET);
-  return { changed: changed, added: added };
+  if (!changed.length && !added.length && eolOnly.length) {
+    line('  ' + WARN + '只有换行符差异：可以不急发布；下次发布后线上会与本地字节一致' + RESET);
+  } else {
+    line('  ' + WARN + '以上文件需要发布后才会在线上生效' + RESET);
+  }
+  return { changed: changed, eolOnly: eolOnly, added: added };
 }
 
 /* ---------------- 主流程 ---------------- */
@@ -207,7 +215,8 @@ async function stepOnlineDiff() {
 
   head('④ 下一步');
   if (diff && !diff.changed.length && !diff.added.length) {
-    line('  线上已是最新，无需发布。');
+    if (diff.eolOnly && diff.eolOnly.length) line('  没有内容改动。可以发布一次让线上换行符对齐（非必需），也可以直接结束。');
+    else line('  线上已是最新，无需发布。');
     return;
   }
   line('  本地检查与拉取已完成。请到 WorkBuddy 对话里说一句：' + WARN + '更新发布' + RESET);
