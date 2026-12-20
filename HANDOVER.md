@@ -316,6 +316,21 @@ node tools/publish-check.js --skip-browser                    # 不启动浏览�
 - 浏览器检查使用独立的临时配置目录，只写它自己的浏览器库，**不会读写你平时浏览器里的数据**。
 - 新增脚本时必须同步修改 `tools/publish-check.js` 里的 `EXPECTED_ORDER`，否则检查会拦住。
 
+### 10.1.1 本地发布流程脚本（`tools/release-local.js`）
+
+把「GitHub 合并后的发布」固定成三步：
+
+```bash
+node tools/release-local.js            # ① git pull --ff-only ② 本地静态检查 ③ 逐文件对比线上差异，并打印下一步
+# 然后：在 WorkBuddy 对话里说「更新发布」（发布只能由账号本人执行，脚本不会也不能上传）
+node tools/release-local.js --verify   # 发布后核验：等同完整运行 publish-check.js
+```
+
+- 工作区有未提交改动时会停下并列出文件（提示先提交推送，或加 `--no-pull`）。
+- 本地与远端分叉（无法 fast-forward）时停下，提示先手动 `git pull --rebase`。
+- 线上对比需要项目根目录的 `.publish-target`（不入库）；网络不通时加 `--no-online` 跳过。
+- 三步全部通过且线上与本地一致时，脚本会直接说「无需发布」。
+
 ### 10.2 数据口径条与核对提示
 
 财务分析页 KPI 上方新增一条「数据口径」条，四个格子：**数据来源 / 报告期 / 单位 / 原表值与推导值**。下方是核对结果：

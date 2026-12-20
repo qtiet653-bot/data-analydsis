@@ -53,6 +53,7 @@ HANDOVER.md             交接文档（架构、约定、已知问题、发布�
 - `index.html` 的脚本顺序不能随意调整：`store.js`、`demo.js`、`backup.js` 在业务模块之前，`app.js` 必须最后；新增脚本要同步 `tools/publish-check.js` 里的 `EXPECTED_ORDER`。
 - 改完可先跑本地检查：`node tools/publish-check.js --local`；视觉与交互用真实浏览器回归。
 - 发布后执行 `node tools/publish-check.js`（线上地址放在不入库的 `.publish-target`，或用 `--url` / 环境变量 `INSIGHT_URL` 传入）。
+- **发布流程**：`node tools/release-local.js`（拉取代码 → 本地检查 → 对比线上差异）→ 在 WorkBuddy 里说「更新发布」→ `node tools/release-local.js --verify`（发布后核验）。
 
 ## 数据与隐私
 
