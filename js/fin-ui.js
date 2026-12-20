@@ -88,7 +88,7 @@ window.FinUI = (function () {
   }
 
   function show(m) {
-    model = m;
+    model = F.withProvenance(m);
     analysis = F.analyze(model);
     tab = 'overview';
     render();
@@ -2295,7 +2295,7 @@ window.FinUI = (function () {
         row('终值 TV = FCFF_H × (1+g) ÷ (WACC−g)', fmt.money(d.rows[d.rows.length - 1].fcff) + ' × (1 + ' + fmt.pct(a.g, 1) + ') ÷ (' + fmt.pct(d.wacc, 2) + ' − ' + fmt.pct(a.g, 1) + ') = ' + fmt.money(d.tv)),
         row('终值现值 PV(TV) = TV ÷ (1+WACC)^H', fmt.money(d.tv) + ' ÷ ' + Math.pow(1 + d.wacc, d.horizon).toFixed(4) + ' = ' + fmt.money(d.pvTv)),
         row('企业价值 EV = ΣPV(FCFF) + PV(TV)', fmt.money(d.pvFcff) + ' + ' + fmt.money(d.pvTv) + ' = ' + fmt.money(d.ev)),
-        row('净债务 = 有息负债 − 货币资金', fmt.money(F.lastValid(model.data.interestDebt) || 0) + ' − ' + fmt.money(F.lastValid(model.data.cash) || 0) + ' = ' + paren(d.netDebt)),
+        row('净债务 = ' + F.debtInputLabel(model) + ' − 货币资金', fmt.money(F.lastValid(model.data.interestDebt) || 0) + ' − ' + fmt.money(F.lastValid(model.data.cash) || 0) + ' = ' + paren(d.netDebt)),
         row('股权价值 = EV − 净债务', fmt.money(d.ev) + ' − ' + paren(d.netDebt) + ' = ' + fmt.money(d.equityValue)),
         d.perShare !== null
           ? row('每股价值 = 股权价值 ÷ 股本', d.perShare.toFixed(2) + ' 元' + (d.price

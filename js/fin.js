@@ -28,10 +28,10 @@ window.Fin = (function () {
     { key: 'currentAssets', label: '流动资产合计', stmt: 'bs', aliases: ['流动资产合计', '流动资产总计', '流动资产'] },
     { key: 'fixedAssets', label: '固定资产', stmt: 'bs', aliases: ['固定资产净额', '固定资产', '物业厂房及设备'] },
     { key: 'totalAssets', label: '总资产', stmt: 'bs', aliases: ['资产总计', '总资产', '资产合计'] },
-    { key: 'shortDebt', label: '短期借款', stmt: 'bs', aliases: ['短期借款', '短期负债'] },
+    { key: 'shortDebt', label: '短期借款', stmt: 'bs', aliases: ['短期借款'] },
     { key: 'payables', label: '应付账款', stmt: 'bs', aliases: ['应付账款', '应付票据及应付账款', '应付款项'] },
     { key: 'currentLiabilities', label: '流动负债合计', stmt: 'bs', aliases: ['流动负债合计', '流动负债总计', '流动负债'] },
-    { key: 'longDebt', label: '长期借款', stmt: 'bs', aliases: ['长期借款', '长期负债'] },
+    { key: 'longDebt', label: '长期借款', stmt: 'bs', aliases: ['长期借款'] },
     { key: 'totalLiabilities', label: '总负债', stmt: 'bs', aliases: ['负债合计', '总负债', '负债总计'] },
     { key: 'equity', label: '所有者权益', stmt: 'bs', aliases: ['所有者权益合计', '股东权益合计', '归属于母公司股东权益合计', '净资产', '所有者权益', '股东权益'] },
     { key: 'interestDebt', label: '有息负债', stmt: 'bs', aliases: ['有息负债', '计息负债'] },
@@ -42,7 +42,9 @@ window.Fin = (function () {
     { key: 'icf', label: '投资现金流', stmt: 'cf', aliases: ['投资活动产生的现金流量净额', '投资活动现金流量净额', '投资现金流净额'] },
     { key: 'fcfFin', label: '筹资现金流', stmt: 'cf', aliases: ['筹资活动产生的现金流量净额', '筹资活动现金流量净额', '筹资现金流净额'] },
     { key: 'capex', label: '资本开支', stmt: 'cf', aliases: ['购建固定资产、无形资产和其他长期资产支付的现金', '资本开支', '资本性支出', '购建固定资产支付的现金'] },
-    { key: 'dividends', label: '现金分红', stmt: 'cf', aliases: ['分配股利、利润或偿付利息支付的现金', '现金分红', '分红'] },
+    { key: 'distributionAndInterestPaid', label: '分配股利、利润或偿付利息支付的现金', stmt: 'cf',
+      aliases: ['分配股利、利润或偿付利息支付的现金', '分配股利、利润或支付利息的现金'] },
+    { key: 'dividends', label: '现金分红', stmt: 'cf', aliases: ['现金股利', '现金分红', '支付的现金股利', '现金股利支付额'] },
 
     // ---- 每股/市场 ----
     { key: 'eps', label: '每股收益', stmt: 'mkt', aliases: ['每股收益', '基本每股收益', 'EPS'] }
@@ -67,10 +69,17 @@ window.Fin = (function () {
   function matchItem(label) {
     const n = normalizeLabel(label);
     if (!n) return null;
+    // 单独披露与合计行分开，括号内的“含利息”也不能丢掉。
+    if (/股利|分红/.test(n) && /利息|付息/.test(label) && !/取得|收到/.test(n)) return 'distributionAndInterestPaid';
+    if (/^(?:现金股利|现金分红|支付的现金股利|现金股利支付额|派发现金股利|分配现金股利支付的现金)$/.test(n)) return 'dividends';
+    if (/^(?:有息|计息)负债(?:总额|总计|合计|余额)?$/.test(n)) return 'interestDebt';
+    if (/(?:无息|非计息|有息|计息)负债/.test(n)) return null;
     let exact = null, contains = null;
     for (let i = 0; i < ALIAS.length; i++) {
       const al = ALIAS[i];
       if (n === al.a) { exact = al.key; break; }
+      if (al.key === 'dividends') continue;
+      if (['shortDebt','longDebt'].includes(al.key) && !/^(?:短期|长期)借款(?:总额|总计|合计|余额)?$/.test(n)) continue;
       if (!contains && n.indexOf(al.a) >= 0) {
         // 「递延所得税资产/负债」是资产负债表科目，不能当成所得税费用
         if (al.key === 'tax' && /^递延/.test(n)) continue;
@@ -83,178 +92,298 @@ window.Fin = (function () {
   /* ================= 解析 ================= */
 
   function scaleOf(unit) {
+    if (unit === '百万元') return 1e6;
     if (unit === '万元') return 1e4;
     if (unit === '亿元') return 1e8;
     if (unit === '千元') return 1e3;
     return 1;
   }
 
-  function isPeriodLabel(s) {
-    const t = String(s || '').trim();
-    return /^\d{4}(年|年度|A|E|H1|Q[1-4]|-\d{1,2}(-\d{1,2})?)?$/.test(t) || /^\d{4}\/\d{1,2}$/.test(t);
+  // 只解释可以确定的表头。日期本身不代表季度流量或半年累计口径。
+  function periodInfo(label, scope, currency, interim) {
+    const t = String(label).trim();
+    const p = { fiscalYear: null, endDate: null, type: 'unknown', status: 'unknown',
+      scope: scope || 'unknown', currency: currency || 'unknown' };
+    const fy = t.match(/^((?:19|20)\d{2})(?:年度?|FY)?([AE]?)$/i);
+    const half = t.match(/^((?:19|20)\d{2})(?:年)?(?:H1|半年报?|中报|半年度)$/i);
+    const q = t.match(/^((?:19|20)\d{2})(?:年)?Q([1-4])$/i);
+    const d = t.match(/^((?:19|20)\d{2})[-/年](\d{1,2})[-/月](\d{1,2})日?$/);
+    if (d) {
+      const date = new Date(Date.UTC(+d[1], +d[2] - 1, +d[3]));
+      if (date.getUTCMonth() !== +d[2] - 1 || date.getUTCDate() !== +d[3]) return p;
+      p.endDate = date.toISOString().slice(0, 10);
+    }
+    const m = fy || half || q || d;
+    if (!m) return p;
+    p.fiscalYear = +m[1];
+    if (q) p.quarter = +q[2];
+    p.type = q ? 'Q' : half ? 'H1' : interim ? 'unknown'
+      : fy || (d && +d[2] === 12 && +d[3] === 31) ? 'FY' : 'unknown';
+    if (p.type !== 'unknown') p.status = fy && /E/i.test(fy[2]) ? 'forecast' : 'actual';
+    return p;
   }
 
-  /**
-   * 解析宽表：第一列科目，其余列期间
-   * @returns {{model, warnings, matched, unmatched}}
-   */
-  function parseTable(name, matrix, opts) {
-    opts = opts || {};
-    const unit = opts.unit || '万元';
-    const warnings = [];
-    if (!matrix || matrix.length < 2) throw new Error('至少需要表头 + 一行科目数据');
+  function periodKey(label, p) {
+    // 缺少口径时只对齐完全相同的表头，不合并不同别名。
+    const key = p.type === 'FY' && p.status === 'actual' && p.scope !== 'unknown'
+      && p.currency !== 'unknown' ? p.fiscalYear : label;
+    return JSON.stringify([key, p.type, p.status, p.scope, p.currency]);
+  }
 
-    let header = matrix[0];
-    let body = matrix.slice(1);
-    if (!isPeriodLabel(header[1]) && matchItem(header[0])) {
-      // 没有表头，自动生成期间名
-      header = matrix[0].map(function (_, i) { return i === 0 ? '科目' : '期间' + i; });
-      body = matrix;
+  function rawView(cellMeta) {
+    return Object.fromEntries(Object.entries(cellMeta).map(([key, cells]) =>
+      [key, cells.map(c => c.kind === 'reported')]));
+  }
+
+  function amount(raw, unit, key) {
+    if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+    const text = String(raw).trim();
+    if (!/\d/.test(text) || /[%％].+/.test(text)) return null;
+    const v = U.parseNumber(text.replace(/％$/, '%'));
+    if (!Number.isFinite(v)) return null;
+    const factor = /[%％]$/.test(text) ? 0.01 : key === 'eps' || /[万亿kKmM]$/.test(text) ? 1 : scaleOf(unit);
+    return Number.isFinite(v * factor) ? v * factor : null;
+  }
+
+  // 一次导入的一个报告期内完成推导。合并不同报告后绝不补算缺项。
+  function deriveColumn(col) {
+    const cells = col.cells;
+    function derive(key, keys, formula, fn) {
+      if (cells[key] && (cells[key].value !== null || cells[key].meta.reason === 'conflict')) return;
+      const values = keys.map(k => cells[k] ? cells[k].value : null);
+      const value = values.every(Number.isFinite) ? fn(...values) : null;
+      if (!Number.isFinite(value)) return;
+      const meta = { kind: 'derived', sourceId: col.sourceId, originalLabel: null, originalUnit: null,
+        formula, inputs: keys, inputValues: values, scope: col.period.scope, currency: col.period.currency };
+      if (key === 'interestDebt') meta.coverage = 'borrowingsOnly';
+      cells[key] = { value, meta };
     }
+    const sum = (a,b) => a + b;
+    const diff = (a,b) => a - b;
+    derive('grossProfit', ['revenue','cost'], '营业收入 − 营业成本', diff);
+    derive('totalAssets', ['totalLiabilities','equity'], '负债 + 权益', sum);
+    derive('totalLiabilities', ['totalAssets','equity'], '资产 − 权益', diff);
+    derive('equity', ['totalAssets','totalLiabilities'], '资产 − 负债', diff);
+    derive('operatingProfit', ['grossProfit','selling','admin','rnd','finance'],
+      '毛利润 − 销售费用 − 管理费用 − 研发费用 − 财务费用（简化）', (g,s,a,r,f) => g-s-a-r-f);
+    derive('ebit', ['operatingProfit','finance'], '营业利润 + 财务费用（简化）', sum);
+    derive('netProfit', ['totalProfit','tax'], '利润总额 − 所得税', diff);
+    derive('interestDebt', ['shortDebt','longDebt'], '借款代理值 = 短期借款 + 长期借款，不含债券、租赁负债等', sum);
+    derive('fcf', ['ocf','capex'], '经营现金流 − 资本开支', diff);
+  }
 
-    const periods = header.slice(1).map(function (h, i) {
-      const t = String(h == null ? '' : h).trim();
-      return t || ('期间' + (i + 1));
-    }).filter(function (p) { return p !== ''; });
+  function missing(reason, meta) {
+    return { value: null, meta: Object.assign({ sourceId: null, originalLabel: null, originalUnit: null },
+      meta, { kind: 'missing', reason }) };
+  }
 
-    const data = {};
-    const matched = [];
-    const unmatched = [];
-    const seen = {};
-
-    // 候选评分：真实年报里「归属于母公司…/少数股东…/负债和所有者权益总计」
-    // 都会 contains 命中 equity/netProfit，必须让「合计」总行优先（对粘贴导入同样生效）
-    function rowPriority(label) {
-      const n = normalizeLabel(label);
-      if (/^归属于母公司|^少数股东|^负债和/.test(n)) return 0;
-      return 1;
-    }
-
-    const chosen = {};
-    body.forEach(function (row, oi) {
-      const label = row[0];
-      const key = matchItem(label);
-      if (!key) {
-        if (String(label || '').trim()) unmatched.push(String(label).trim());
-        return;
+  function readPart(part, report, columns, matched, unmatched, warnings) {
+    const matrix = part.matrix;
+    const hasHeader = !!part.keys || !matchItem(matrix[0][0]);
+    const header = hasHeader ? matrix[0] : matrix[0].map((_,i) => '期间' + i);
+    const targets = header.slice(1).map(function (h, i) {
+      const label = String(h == null ? '' : h).trim() || '期间' + (i + 1);
+      const period = periodInfo(label, part.scope, part.currency, part.interim);
+      let key = periodKey(label, period);
+      if (period.type === 'unknown') {
+        key += '/' + part.statement + '/' + i;
+        warnings.add(label + ' 期间类型不明，不能作为实际年报');
       }
-      const pri = rowPriority(label);
-      const cur = chosen[key];
-      if (!cur || pri > cur.pri) chosen[key] = { row: row, pri: pri, oi: oi };
+      if (!columns.has(key)) columns.set(key, { label, period, sourceId: report.sourceId, cells: {} });
+      const col = columns.get(key);
+      if (period.endDate) col.period.endDate = period.endDate;
+      return col;
     });
-    Object.keys(chosen).map(function (k) { return chosen[k]; })
-      .sort(function (a, b) { return a.oi - b.oi; })
-      .forEach(function (c) {
-        const key = matchItem(c.row[0]);
-        seen[key] = true;
-        matched.push(key);
-        const scale = scaleOf(unit);
-        data[key] = periods.map(function (_, i) {
-          const v = U.parseNumber(c.row[i + 1]);
-          return v === null ? null : v * scale;
-        });
-      });
-
-    if (!matched.length) throw new Error('没有识别出任何财务报表科目，请检查第一列是否为「营业收入」「净利润」等标准科目名');
-
-    // 部分报表（如普华系版式）把成本费用列示为负数：统一回到正数口径（finance 保留原符号，
-    // 因为财务费用为负有真实语义——利息收入大于支出）
-    ['cost', 'selling', 'admin', 'rnd', 'tax'].forEach(function (k) {
-      if (!data[k]) return;
-      const vals = data[k].filter(function (v) { return v !== null; });
-      if (vals.length && vals.every(function (v) { return v < 0; })) {
-        data[k] = data[k].map(function (v) { return v === null ? null : -v; });
-      }
-    });
-
-    // 记录每个单元格是否直接取自原表（下方 ensure 补全的派生值不算），供「计算过程说明书」标注数据来源
-    const rawMap = {};
-    Object.keys(data).forEach(function (k) {
-      rawMap[k] = data[k].map(function (v) { return v !== null; });
-    });
-
-    // 期间内补全派生科目
-    const n = periods.length;
-    function arr(k) { return data[k] || new Array(n).fill(null); }
-    function ensure(k, fn) {
-      if (!data[k]) data[k] = fn();
-      else data[k] = data[k].map(function (v, i) { return v === null ? fn()[i] : v; });
-    }
-
-    ensure('grossProfit', function () {
-      const r = arr('revenue'), c = arr('cost');
-      return r.map(function (v, i) { return v !== null && c[i] !== null ? v - c[i] : null; });
-    });
-    ensure('totalAssets', function () {
-      const l = arr('totalLiabilities'), e = arr('equity');
-      return l.map(function (v, i) { return v !== null && e[i] !== null ? v + e[i] : null; });
-    });
-    ensure('totalLiabilities', function () {
-      const a = arr('totalAssets'), e = arr('equity');
-      return a.map(function (v, i) { return v !== null && e[i] !== null ? v - e[i] : null; });
-    });
-    ensure('equity', function () {
-      const a = arr('totalAssets'), l = arr('totalLiabilities');
-      return a.map(function (v, i) { return v !== null && l[i] !== null ? v - l[i] : null; });
-    });
-    ensure('operatingProfit', function () {
-      const g = arr('grossProfit'), s = arr('selling'), ad = arr('admin'), rd = arr('rnd'), f = arr('finance');
-      return g.map(function (v, i) {
-        if (v === null) return null;
-        return v - (s[i] || 0) - (ad[i] || 0) - (rd[i] || 0) - (f[i] || 0);
-      });
-    });
-    ensure('ebit', function () {
-      const o = arr('operatingProfit'), f = arr('finance');
-      return o.map(function (v, i) { return v === null ? null : v + (f[i] || 0); });
-    });
-    ensure('totalProfit', function () {
-      const e = arr('ebit');
-      return e.map(function (v) { return v; });
-    });
-    ensure('netProfit', function () {
-      const tp = arr('totalProfit'), tx = arr('tax');
-      return tp.map(function (v, i) { return v !== null && tx[i] !== null ? v - tx[i] : null; });
-    });
-    ensure('interestDebt', function () {
-      const sd = arr('shortDebt'), ld = arr('longDebt');
-      return sd.map(function (v, i) { return (v || 0) + (ld[i] || 0); });
-    });
-    ensure('fcf', function () {
-      const o = arr('ocf'), c = arr('capex');
-      return o.map(function (v, i) { return v !== null && c[i] !== null ? v - c[i] : null; });
-    });
-
-    // 勾稽校验
-    const a = arr('totalAssets'), l = arr('totalLiabilities'), e = arr('equity');
-    a.forEach(function (v, i) {
-      if (v && l[i] !== null && e[i] !== null) {
-        const diff = Math.abs(v - (l[i] + e[i]));
-        if (diff / Math.abs(v) > 0.02) {
-          warnings.push(periods[i] + ' 资产（' + U.formatNum(v) + '）≠ 负债+权益（' + U.formatNum(l[i] + e[i]) + '），差异 ' + (diff / Math.abs(v) * 100).toFixed(1) + '%');
+    matrix.forEach(function (row, ri) {
+      if (ri === 0 && hasHeader) return;
+      const label = String(row[0] || '').trim();
+      const key = part.keys ? part.keys[ri] : matchItem(label);
+      if (!key) { if (label) unmatched.add(label); return; }
+      matched.add(key);
+      const priority = /^(归属于母公司|少数股东|负债和)/.test(normalizeLabel(label)) ? 0 : 1;
+      const values = targets.map((_,i) => amount(row[i + 1], part.unit, key));
+      const valid = values.filter(Number.isFinite);
+      const flip = !part.keys && ['cost','selling','admin','rnd','tax'].includes(key)
+        && valid.length && valid.every(v => v < 0);
+      targets.forEach(function (col,i) {
+        const prev = col.cells[key];
+        let value = values[i];
+        if (flip && value !== null) value = -value;
+        const meta = { kind: 'reported', sourceId: report.sourceId, originalLabel: label,
+          originalUnit: part.originalUnit || part.unit, scope: col.period.scope, currency: col.period.currency,
+          statement: part.statement, column: i + 1, originalPeriod: String(header[i+1] ?? '') };
+        if (part.page) meta.page = part.page;
+        if (flip) meta.signReversed = true;
+        if (part.origins) Object.assign(meta, part.origins[ri][i]);
+        if (key === 'interestDebt' && value !== null) meta.coverage = 'reportedTotal';
+        if (prev) {
+          if (value === null || prev.priority > priority) return;
+          if (prev.priority === priority) {
+            if (prev.meta.reason === 'conflict' || prev.value === value) return;
+            if (prev.value !== null) {
+              warnings.add(col.label + ' ' + label + ' 同期原值冲突，待核验');
+              col.cells[key] = Object.assign(missing('conflict', {sourceId: report.sourceId}), { priority });
+              return;
+            }
+          }
         }
+        col.cells[key] = Object.assign(value === null ? missing('emptyOrInvalid', meta) : {value, meta}, {priority});
+      });
+    });
+  }
+
+  function selectCell(cols, key, warnings) {
+    const available = cols.filter(c => c.cells[key] && c.cells[key].value !== null);
+    const raw = available.filter(c => c.cells[key].meta.kind === 'reported');
+    const candidates = raw.length ? raw : available;
+    if (!candidates.length) {
+      const existing = cols.map(c=>c.cells[key]).filter(Boolean);
+      if (existing.some(x=>x.meta.reason==='conflict')) return missing('conflict');
+      if (key === 'interestDebt') {
+        const partial = cols.filter(c=>Number.isFinite(c.cells.shortDebt?.value) || Number.isFinite(c.cells.longDebt?.value));
+        if (partial.length) return missing('partialBorrowings', {coverage:'partial', sourceIds:partial.map(c=>c.sourceId)});
+      }
+      return existing.length === 1 ? existing[0] : missing('notReported');
+    }
+    // 只比较所有候选共同拥有的可靠排序依据。相同优先级且不同值时不选任一方。
+    const byDate = candidates.every(c => c.reportDate);
+    const byYear = candidates.every(c => c.reportYear);
+    const rank = c => byDate ? c.reportDate : byYear ? c.reportYear : 0;
+    const ordered = candidates.slice().sort((a,b) => rank(a) < rank(b) ? 1 : rank(a) > rank(b) ? -1 :
+      a.sourceId.localeCompare(b.sourceId));
+    const first = ordered[0], cell = first.cells[key];
+    if (ordered.some(c => rank(c) === rank(first) && c.cells[key].value !== cell.value)) {
+      warnings.add(first.label + ' ' + itemLabelOf(key) + ' 同优先级报告冲突，未选值');
+      return missing('conflict', {sourceIds:ordered.map(c=>c.sourceId)});
+    }
+    return cell;
+  }
+
+  function parseReports(name, reports, opts = {}) {
+    const warnings = new Set(), matched = new Set(), unmatched = new Set(), groups = new Map();
+    const sources = [];
+    reports.forEach(function (report) {
+      const columns = new Map();
+      report.parts.forEach(part => readPart(part, report, columns, matched, unmatched, warnings));
+      const actual = Array.from(columns.values()).filter(c=>c.period.type==='FY' && c.period.status==='actual');
+      const reportYear = /^(19|20)\d{2}$/.test(report.reportYear)
+        ? +report.reportYear : Math.max(0,...actual.map(c=>c.period.fiscalYear)) || null;
+      const reportDate = periodInfo(report.reportDate).endDate;
+      sources.push({sourceId:report.sourceId, reportYear, reportDate, fileName:report.fileName || null});
+      columns.forEach(function (col, key) {
+        deriveColumn(col);
+        col.reportYear = reportYear;
+        col.reportDate = reportDate;
+        if (col.period.type === 'unknown') key += '/' + report.sourceId;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(col);
+      });
+    });
+    if (!matched.size) throw new Error('没有识别出任何财务报表科目，请检查第一列是否为「营业收入」「净利润」等标准科目名');
+    if (reports.length > 1 && [...groups.values()].some(([c]) =>
+        c.period.scope === 'unknown' || c.period.currency === 'unknown')) {
+      warnings.add('多报告范围或币种待核验，仅比对相同表头，不跨报告补算');
+    }
+    const rows = [];
+    groups.forEach(function (cols) {
+      const p = cols[0].period;
+      // 口径未明且没有任何共同可核对的科目时，各报告独立展示。
+      const uncertain = p.scope === 'unknown' || p.currency === 'unknown';
+      const comparable = [...matched].some(k => cols.every(c=>c.cells[k]));
+      if (cols.length > 1 && uncertain && !comparable) {
+        warnings.add(cols[0].label + ' 口径不明且缺少共同科目，各报告分列保留');
+        cols.forEach(c=>rows.push([c]));
+      } else {
+        rows.push(cols);
       }
     });
-    if (unmatched.length) {
-      warnings.push('以下科目未识别，已忽略：' + unmatched.slice(0, 6).join('、') + (unmatched.length > 6 ? ' 等' : ''));
-    }
-
+    const annual = p => p.type === 'FY' && p.status === 'actual';
+    rows.sort(function ([a],[b]) {
+      if (annual(a.period) !== annual(b.period)) return annual(a.period) ? -1 : 1;
+      if (annual(a.period)) return a.period.fiscalYear - b.period.fiscalYear ||
+        a.label.localeCompare(b.label) || a.sourceId.localeCompare(b.sourceId);
+      return 0;
+    });
+    const keys = new Set([...matched,'grossProfit','totalAssets','totalLiabilities','equity','operatingProfit',
+      'ebit','totalProfit','netProfit','interestDebt','fcf','dividends','revenue']);
+    const data = {}, cellMeta = {}, periods = [], periodMeta = [];
+    keys.forEach(k=>{ data[k]=[]; cellMeta[k]=[]; });
+    rows.forEach(function (cols) {
+      cols.sort((a,b)=>a.label.localeCompare(b.label));
+      const {label,period} = cols[0];
+      if (cols.length > 1) {
+        period.endDate = cols.find(c=>c.period.endDate)?.period.endDate || null;
+      }
+      periods.push(label);
+      periodMeta.push(period);
+      keys.forEach(function (key) {
+        const {value,meta} = selectCell(cols,key,warnings);
+        data[key].push(value);
+        cellMeta[key].push(meta);
+      });
+    });
+    if (cellMeta.interestDebt.some(c=>c.coverage==='borrowingsOnly')) warnings.add('有息负债使用借款代理值，仅覆盖短期借款和长期借款，不代表全部有息负债');
+    if (cellMeta.interestDebt.some(c=>c.coverage==='partial')) warnings.add('仅有部分借款明细，有息负债合计未知');
     const model = {
       id: opts.id || ('fin_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
-      type: 'financial',
-      name: name || '未命名公司',
-      createdAt: Date.now(),
-      unit: unit,
-      periods: periods,
-      data: data,
-      rawMap: rawMap,
-      source: opts.source || null,          // 数据来源（供页面与计算过程说明书标注）
-      unmatched: unmatched.slice(0, 30),    // 未被识别、已忽略的科目名
-      assumptions: Object.assign(defaultAssumptions(), opts.assumptions || {})
+      type:'financial', name:name || '未命名公司', createdAt:Date.now(), unit:opts.unit || '元',
+      periods, periodMeta, data, cellMeta, rawMap:rawView(cellMeta), sources,
+      source:opts.source || null, unmatched:[...unmatched].slice(0,30), inputWarnings:[...warnings],
+      assumptions:Object.assign(defaultAssumptions(),opts.assumptions || {})
     };
+    if (unmatched.size) warnings.add('以下科目未识别，已忽略：' + [...unmatched].slice(0,6).join('、') + (unmatched.size>6?' 等':''));
     model.assumptions = autoAssumptions(model);
-    return { model: model, warnings: warnings, matched: matched, unmatched: unmatched };
+    provenance(model).checks.filter(c=>!c.ok).forEach(c=>warnings.add(c.period + ' ' + c.text));
+    return {model,warnings:[...warnings],matched:[...matched],unmatched:[...unmatched]};
   }
+
+  function parseTable(name, matrix, opts) {
+    opts = opts || {};
+    if (!matrix || matrix.length < 2 || matrix[0].length < 2) throw new Error('至少需要表头 + 一行科目数据');
+    const unit = opts.unit || '万元', source = opts.source || {};
+    const part = {matrix, unit, statement:'table', scope:opts.scope || source.scope,
+      currency:opts.currency || source.currency || 'CNY'};
+    return parseReports(name, [{sourceId:String(opts.sourceId || source.id || opts.id || name || 'table'),
+      reportYear:opts.reportYear, reportDate:opts.reportDate, parts:[part]}], Object.assign({},opts,{unit}));
+  }
+
+  // 跟随现有估值所读的最后一个有效输入，仅标注来源与覆盖范围。
+  function debtInputLabel(model) {
+    const values = model.data.interestDebt || [];
+    for (let i = values.length - 1; i >= 0; --i) {
+      if (!Number.isFinite(values[i])) continue;
+      const meta = model.cellMeta?.interestDebt?.[i];
+      if (meta?.coverage === 'borrowingsOnly') return '借款代理值（假设仅含短借和长借）';
+      return meta?.kind === 'reported' ? '有息负债' : '有息负债（来源待核验）';
+    }
+    return '有息负债（未知，现有估值按零代入）';
+  }
+
+  // 内存中适配旧模型，不修改备份、记录 ID、金额或原有估值假设。
+  function withProvenance(model) {
+    if (!model || model.type !== 'financial' || !model.data || !Array.isArray(model.periods)) return model;
+    if (model.cellMeta && model.periodMeta) return model;
+    const cellMeta = {}, data = {};
+    const warnings = new Set(model.inputWarnings || []);
+    const oldPdf = model.source === 'pdf' || model.source?.kind === 'pdf';
+    const periods = model.periods;
+    const periodMeta = periods.map(p=>periodInfo(p, model.scope, model.currency));
+    // 旧抓取模型可能省略整列，补空数组供既有页面按期间读取。
+    new Set([...Object.keys(model.data), 'revenue', 'netProfit']).forEach(function (k) {
+      const values = periods.map((_,i)=>Number.isFinite(model.data[k]?.[i]) ? model.data[k][i] : null);
+      data[k] = values;
+      cellMeta[k] = values.map(function (v,i) {
+        if (v === null) return missing('legacyEmpty').meta;
+        const trusted = !oldPdf && k !== 'dividends' && model.rawMap?.[k]?.[i] === true;
+        if (!trusted) warnings.add('旧模型缺少可靠来源，相关科目待核验，请重新导入原表');
+        if (k === 'dividends') warnings.add('旧现金分红可能包含付息等混合支出，原科目待核验');
+        return {kind:trusted?'reported':'unknown', reason:trusted?null:'legacyUnverified',
+          sourceId:model.id || null, originalLabel:null, originalUnit:model.unit || null};
+      });
+    });
+    return Object.assign({},model,{periodMeta,data,cellMeta,rawMap:rawView(cellMeta),inputWarnings:[...warnings]});
+  }
+
 
   /* ================= 假设与默认值 ================= */
 
@@ -1598,6 +1727,7 @@ window.Fin = (function () {
    *  issues 为给人读的问题清单：缺失科目、未识别科目、勾稽不平、期间不连续。
    */
   function provenance(model) {
+    model = withProvenance(model);
     const periods = (model && model.periods) || [];
     const n = periods.length;
     const d = (model && model.data) || {};
@@ -1608,6 +1738,7 @@ window.Fin = (function () {
       return !!(d[k] && d[k][t] !== null && d[k][t] !== undefined && isFinite(d[k][t]));
     }
     function isRaw(k, t) {
+      if (model.cellMeta?.[k]?.[t]?.kind === 'unknown') return null;
       if (!hasRawMap || !model.rawMap[k]) return null;
       return !!model.rawMap[k][t];
     }
@@ -1630,13 +1761,13 @@ window.Fin = (function () {
     }
 
     /* ---- 报告期 ---- */
-    const years = periods.map(function (p) { const y = parseInt(p, 10); return y > 1900 && y < 2200 ? y : null; });
+    const years = (model.periodMeta || []).map(p => p.type === 'FY' && p.status === 'actual' ? p.fiscalYear : null);
     const nums = years.filter(function (y) { return y !== null; });
     const gaps = [];
     for (let t = 1; t < nums.length; t++) {
       if (nums[t] - nums[t - 1] > 1) gaps.push(nums[t - 1] + '→' + nums[t]);
     }
-    const interim = periods.some(function (p) { return /H1|H2|中报|半年|季|Q[1-4]/i.test(String(p)); });
+    const interim = (model.periodMeta || []).some(p=>p.type !== 'FY' || p.status !== 'actual') || periods.some(function (p) { return /H1|H2|中报|半年|季|Q[1-4]/i.test(String(p)); });
 
     /* ---- 科目：原表值 / 推导值 ---- */
     let withValue = 0, rawCount = 0;
@@ -1650,7 +1781,7 @@ window.Fin = (function () {
       if (!any) return;
       withValue++;
       if (anyRaw) rawCount++;
-      else derivedKeys.push(k);
+      else if (model.cellMeta?.[k]?.some(c=>c.kind === 'derived')) derivedKeys.push(k);
     });
 
     /* ---- 最近一期缺失的关键科目 ---- */
@@ -1684,7 +1815,7 @@ window.Fin = (function () {
 
     /* ---- 给人读的问题清单 ---- */
     const unmatched = Array.isArray(model && model.unmatched) ? model.unmatched : null;
-    const issues = [];
+    const issues = (model.inputWarnings || []).map(text=>({type:'input', text}));
     checks.filter(function (c) { return !c.ok; }).forEach(function (c) {
       issues.push({ type: 'check', text: periods.length > 1 ? c.period + '：' + c.text : c.text });
     });
@@ -1730,6 +1861,7 @@ window.Fin = (function () {
     ITEMS: ITEMS,
     matchItem: matchItem,
     parseTable: parseTable,
+    parseReports, periodInfo, withProvenance, debtInputLabel,
     scaleOf: scaleOf,
     looksFinancial: looksFinancial,
     computeRatios: computeRatios,

@@ -65,19 +65,13 @@ window.Get = (function () {
   }
 
   function annualRows(rows, years) {
-    const byDate = {};
-    rows.forEach(function (r) {
-      const d = String(r.REPORT_DATE || '');
-      if (!/12-31/.test(d)) return; // 只取年报
-      byDate[d.slice(0, 4)] = r;
-    });
-    const out = [];
-    years.forEach(function (y) { if (byDate[y]) out.push(byDate[y]); });
-    return out;
+    return rows.filter(r => /^\d{4}-12-31(?:[ T]|$)/.test(r.REPORT_DATE) &&
+      years.includes(r.REPORT_DATE.slice(0,4)));
   }
 
-  function num(v) {
-    return (typeof v === 'number' && isFinite(v)) ? v : null;
+  function quoteNumber(v) {
+    if (typeof v !== 'number' && (typeof v !== 'string' || !v.trim())) return null;
+    return Number.isFinite(+v) ? +v : null;
   }
 
   /** 拉取单只股票最近 years 年的三大报表，组装为 fin.js 模型 */
@@ -108,92 +102,49 @@ window.Get = (function () {
       if (!datasets[rep].length) throw new Error('该股票没有可用的年报数据');
     }
 
-    const periods = datasets.INCOME.map(function (r) { return String(r.REPORT_DATE).slice(0, 4); });
-    const n = periods.length;
-    const series = function (rows, field) {
-      const out = new Array(n).fill(null);
-      periods.forEach(function (p, i) {
-        const row = rows.find(function (r) { return String(r.REPORT_DATE).slice(0, 4) === p; });
-        if (row) out[i] = num(row[field]);
+    // 每个会计年度单独归集，同一报表期的三张表才可参与推导。
+    const fields = {
+      INCOME: { revenue:'TOTAL_OPERATE_INCOME', cost:'OPERATE_COST', selling:'SALE_EXPENSE',
+        admin:'MANAGE_EXPENSE', finance:'FINANCE_EXPENSE', operatingProfit:'OPERATE_PROFIT',
+        totalProfit:'TOTAL_PROFIT', tax:'INCOME_TAX', netProfit:'NETPROFIT' },
+      BALANCE: { cash:'MONETARYFUNDS', receivables:'ACCOUNTS_RECE', inventory:'INVENTORY',
+        fixedAssets:'FIXED_ASSET', totalAssets:'TOTAL_ASSETS', payables:'ACCOUNTS_PAYABLE',
+        shortDebt:'SHORT_LOAN', longDebt:'LONG_LOAN', interestDebt:'INTEREST_DEBT',
+        totalLiabilities:'TOTAL_LIABILITIES', equity:'TOTAL_EQUITY' },
+      CASHFLOW: { ocf:'NETCASH_OPERATE', icf:'NETCASH_INVEST', fcfFin:'NETCASH_FINANCE',
+        capex:'CONSTRUCT_LONG_ASSET', distributionAndInterestPaid:'ASSIGN_DIVIDEND_PORFIT' }
+    };
+    const reports = [];
+    const observedAt = new Date().toISOString();
+    const currencies = new Set(), scopes = new Set();
+    wanted.forEach(function (year) {
+      const parts = [];
+      REPORTS.forEach(function (statement) {
+        const rows = datasets[statement].filter(r=>r.REPORT_DATE.startsWith(year));
+        if (!rows.length) return;
+        const keys = [null], matrix = [['科目']], origins = [null];
+        const dates = rows.map(r=>r.REPORT_DATE.slice(0,10));
+        matrix[0].push(...dates);
+        rows.forEach(function (r) {
+          if (r.SECURITY_CODE && String(r.SECURITY_CODE) !== code) throw new Error('报表证券代码不一致');
+          currencies.add(r.CURRENCY || 'CNY');
+          scopes.add(r.REPORT_SCOPE || 'unknown');
+        });
+        Object.entries(fields[statement]).forEach(function ([key,field]) {
+          keys.push(key);
+          matrix.push([field,...rows.map(r=>r[field])]);
+          origins.push(rows.map((r,i)=>({reportDate:dates[i], observedAt,
+            disclosureDate:r.NOTICE_DATE ? String(r.NOTICE_DATE).slice(0,10) : null})));
+        });
+        parts.push({statement, keys, matrix, origins, unit:'元',
+          currency:rows[0].CURRENCY || 'CNY', scope:rows[0].REPORT_SCOPE || 'unknown'});
       });
-      return out;
-    };
-
-    const B = datasets.BALANCE, I = datasets.INCOME, C = datasets.CASHFLOW;
-    const data = {
-      revenue: series(I, 'TOTAL_OPERATE_INCOME'),
-      cost: series(I, 'OPERATE_COST'),
-      selling: series(I, 'SALE_EXPENSE'),
-      admin: series(I, 'MANAGE_EXPENSE'),
-      finance: series(I, 'FINANCE_EXPENSE'),
-      operatingProfit: series(I, 'OPERATE_PROFIT'),
-      totalProfit: series(I, 'TOTAL_PROFIT'),
-      tax: series(I, 'INCOME_TAX'),
-      netProfit: I.map(function (r) {
-        const tp = num(r.TOTAL_PROFIT), tx = num(r.INCOME_TAX);
-        return (tp !== null && tx !== null) ? tp - tx : null;
-      }),
-      cash: series(B, 'MONETARYFUNDS'),
-      receivables: series(B, 'ACCOUNTS_RECE'),
-      inventory: series(B, 'INVENTORY'),
-      fixedAssets: series(B, 'FIXED_ASSET'),
-      totalAssets: series(B, 'TOTAL_ASSETS'),
-      payables: series(B, 'ACCOUNTS_PAYABLE'),
-      shortDebt: series(B, 'SHORT_LOAN'),
-      totalLiabilities: series(B, 'TOTAL_LIABILITIES'),
-      equity: series(B, 'TOTAL_EQUITY'),
-      ocf: series(C, 'NETCASH_OPERATE'),
-      icf: series(C, 'NETCASH_INVEST'),
-      fcfFin: series(C, 'NETCASH_FINANCE'),
-      capex: series(C, 'CONSTRUCT_LONG_ASSET')
-    };
-    // 全空科目剔除
-    Object.keys(data).forEach(function (k) {
-      if (data[k].every(function (v) { return v === null; })) delete data[k];
+      if (parts.length) reports.push({sourceId:'eastmoney:' + code + ':' + year, reportYear:+year, parts});
     });
-
-    // 派生科目补全（与 Fin.parseTable 的 ensure 逻辑一致；直构模型不经 parseTable）
-    const col = function (k) { return data[k] || null; };
-    const derive = function (key, fn) {
-      if (data[key]) return;
-      data[key] = new Array(n).fill(null);
-      for (let i = 0; i < n; i++) data[key][i] = fn(i);
-      if (data[key].every(function (v) { return v === null; })) delete data[key];
-    };
-    derive('grossProfit', function (i) {
-      const r = col('revenue'), c = col('cost');
-      return (r && c && r[i] !== null && c[i] !== null) ? r[i] - c[i] : null;
-    });
-    derive('ebit', function (i) {
-      const op = col('operatingProfit');
-      return (op && op[i] !== null) ? op[i] + ((col('finance') || [])[i] || 0) : null;
-    });
-    derive('netProfit', function (i) {
-      const tp = col('totalProfit'), tx = col('tax');
-      return (tp && tx && tp[i] !== null && tx[i] !== null) ? tp[i] - tx[i] : null;
-    });
-    derive('interestDebt', function (i) {
-      const s = (col('shortDebt') || [])[i], l = (col('longDebt') || [])[i];
-      return (s !== null && s !== undefined) || (l !== null && l !== undefined) ? (s || 0) + (l || 0) : null;
-    });
-    derive('fcf', function (i) {
-      const o = col('ocf'), c = col('capex');
-      return (o && c && o[i] !== null && c[i] !== null) ? o[i] - c[i] : null;
-    });
-
-    const model = {
-      id: 'fin_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      type: 'financial',
-      name: stock.n + '（' + code + '）',
-      createdAt: Date.now(),
-      unit: '元',
-      periods: periods,
-      data: data,
-      assumptions: null,
-      source: 'eastmoney',
-      sourceCode: code
-    };
-    model.assumptions = Fin.autoAssumptions(model);
+    if (currencies.size > 1 || scopes.size > 1) throw new Error('报表币种或范围不一致，请分别导入');
+    const {model} = Fin.parseReports(stock.n + '（' + code + '）', reports, {unit:'元',source:'eastmoney'});
+    model.periods = model.periodMeta.map(p=>String(p.fiscalYear));
+    model.sourceCode = code;
     return model;
   }
 
@@ -207,9 +158,14 @@ window.Get = (function () {
     const j = await res.json();
     if (!j || !j.data) return null;
     const d = j.data;
-    const price = (typeof d.f43 === 'number') ? d.f43 : (isFinite(+d.f43) ? +d.f43 : null);
-    const shares = (typeof d.f84 === 'number') ? d.f84 : (isFinite(+d.f84) ? +d.f84 : null);
+    const price = quoteNumber(d.f43), shares = quoteNumber(d.f84);
+    // 行情接口未提供这两个字段各自的有效日，抓取时刻单独保存。
+    const observedAt = new Date().toISOString();
     return {
+      marketMeta: {
+        price: {sourceId:'eastmoney:' + secid + ':f43', unit:'元/股', asOf:null, observedAt},
+        shares: {sourceId:'eastmoney:' + secid + ':f84', unit:'股', asOf:null, observedAt}
+      },
       name: d.f58 || stock.n,
       price: price,               // 元/股（fltt=2 已是小数）
       shares: shares,             // 股
@@ -240,8 +196,9 @@ window.Get = (function () {
     try {
       const q = await fetchQuote(stock);
       if (q) {
-        if (q.price) model.assumptions.price = q.price;
-        if (q.shares) model.assumptions.shares = +(q.shares / 1e8).toFixed(4); // 亿股
+        model.marketMeta = q.marketMeta;
+        if (q.price !== null) model.assumptions.price = q.price;
+        if (q.shares !== null) model.assumptions.shares = q.shares / 1e8; // 兼容估值输入的亿股单位
         model.quote = q;
       }
     } catch (e) { /* 行情失败不阻塞 */ }

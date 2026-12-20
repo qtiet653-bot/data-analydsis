@@ -257,6 +257,7 @@ window.CalcDoc = (function () {
   function build(model, analysis, bench) {
     const r = analysis.ratios;
     const F = window.Fin || {};
+    if (F.withProvenance) model = F.withProvenance(model);
     const n = model.periods.length;
     const i = n - 1;
     const unit = model.unit === '元' ? '元' : ('元（原表 ' + model.unit + '）');
@@ -314,10 +315,10 @@ window.CalcDoc = (function () {
     md.push('');
     const scale = F.scaleOf ? F.scaleOf(model.unit)
       : (model.unit === '万元' ? 1e4 : model.unit === '亿元' ? 1e8 : model.unit === '千元' ? 1e3 : 1);
-    // rawMap 由 fin.js parseTable 记录；早于该字段的旧模型没有，此时来源只能标为「原表或系统补全」
+    // 无法核验的历史来源，不能仅根据 rawMap=false 标成推导。
     const hasRawMap = !!(model.rawMap && typeof model.rawMap === 'object');
     const isRaw = function (k, idx) {
-      if (!hasRawMap) return null;
+      if (!hasRawMap || model.cellMeta?.[k]?.[idx]?.kind === 'unknown') return null;
       return !!(model.rawMap[k] && model.rawMap[k][idx]);
     };
     const srcKeys = [];
@@ -330,17 +331,17 @@ window.CalcDoc = (function () {
     });
     const srcRows = srcKeys.filter(function (k) { return val(k, i) !== null; }).map(function (k) {
       const raw = isRaw(k, i);
-      const derived = DERIVED[k] || '由其他科目推导';
+      const derived = model.cellMeta?.[k]?.[i]?.formula || DERIVED[k] || '由其他科目推导';
       const src = raw === true ? '原表'
         : raw === false ? '系统补全：' + derived
-          : (DERIVED[k] ? '原表或系统补全（' + derived + '）' : '原表');
-      return [itemLabel(k), src, raw === false ? '—' : grp(val(k, i) / scale) + ' ' + model.unit, money(val(k, i))];
+          : '历史来源待核验';
+      return [itemLabel(k), src, raw !== true ? '—' : grp(val(k, i) / scale) + ' ' + model.unit, money(val(k, i))];
     });
     md.push(table(['科目', '来源', '原表数值（' + model.unit + '）', '折算为元'], srcRows));
     md.push('');
     md.push('说明：「原表」指该科目直接取自导入的报表；「系统补全」指原表未提供该科目（或该期为空），由其他科目按公式推导：' +
       '毛利润 = 营业收入 − 营业成本；营业利润 = 毛利润 − 销售/管理/研发/财务费用；EBIT = 营业利润 + 财务费用；' +
-      '净利润 = 利润总额 − 所得税；有息负债 = 短期借款 + 长期借款；自由现金流 = 经营现金流 − 资本开支；总资产、总负债、所有者权益三者知二补一。' +
+      '净利润 = 利润总额 − 所得税；借款代理值 = 短期借款 + 长期借款（仅覆盖两类借款）；自由现金流 = 经营现金流 − 资本开支；总资产、总负债、所有者权益三者知二补一。' +
       '成本费用类科目统一按正数口径列示（原表为负数时已取反）。');
     if (r.series && r.series.grossMargin && r.series.grossMargin[i] === null) {
       md.push('');
@@ -500,7 +501,7 @@ window.CalcDoc = (function () {
       md.push('- 现值 PV(TV) = TV ÷ (1 + WACC)^H = ' + money(dc.tv) + ' ÷ ' + num(Math.pow(1 + dc.wacc, dc.horizon), 4) + ' = ' + money(dc.pvTv));
       md.push('- 预测期现值合计 ΣPV(FCFF) = ' + money(dc.pvFcff));
       md.push('- 企业价值 EV = ΣPV(FCFF) + PV(TV) = ' + money(dc.pvFcff) + ' + ' + money(dc.pvTv) + ' = **' + money(dc.ev) + '**（终值占比 ' + pct(dc.tvShare, 0) + '）');
-      md.push('- 净债务 = 有息负债 ' + money(lastValid(model.data.interestDebt) || 0) + ' − 货币资金 ' + money(lastValid(model.data.cash) || 0) + ' = ' + money(dc.netDebt) + '（取最近一期有效值）');
+      md.push('- 净债务 = ' + F.debtInputLabel(model) + ' ' + money(lastValid(model.data.interestDebt) || 0) + ' − 货币资金 ' + money(lastValid(model.data.cash) || 0) + ' = ' + money(dc.netDebt) + '（取最近一期有效值）');
       md.push('- **股权价值 = EV − 净债务 = ' + money(dc.equityValue) + '**' + (dc.perShare !== null
         ? '；÷ 股本 ' + sharesTxt + ' = **每股 ' + num(dc.perShare) + ' 元**' + (dc.price ? '（现价 ' + priceTxt + '，空间 ' + signed(dc.upside, 0) + '）' : '（未填股价，暂不计算较现价空间）')
         : '（未填股价/股本，页面以股权价值展示）'));

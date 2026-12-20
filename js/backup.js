@@ -69,7 +69,7 @@ window.Backup = (function () {
       if (!d || typeof d.id !== 'string' || !d.id || typeof d.name !== 'string') { bad.push('数据集缺少 id 或名称'); return false; }
       if (d.type !== 'financial' && !Array.isArray(d.rows)) { bad.push('「' + d.name + '」没有数据行'); return false; }
       return true;
-    });
+    }).map(d => window.Fin ? Fin.withProvenance(d) : d);
     if (!datasets.length) throw new Error('备份文件里没有可恢复的数据集');
 
     const messages = {};
