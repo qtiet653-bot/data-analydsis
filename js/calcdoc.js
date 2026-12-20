@@ -59,20 +59,10 @@ window.CalcDoc = (function () {
 
   /* ================= 平均口径（与 fin.js avgCur 一致） ================= */
 
-  function avgCur(d, k, i) {
-    const arr = d[k];
-    if (!arr || arr[i] === null) return null;
-    if (i > 0 && arr[i - 1] !== null) return { v: (arr[i] + arr[i - 1]) / 2, avg: true };
-    return { v: arr[i], avg: false };
-  }
-
-  /* 最近一期有效值（与 fin.js lastValid 一致：DCF 的净债务、基期营收都取它，而不是当期下标或最大值） */
-  function lastValid(arr) {
-    if (!arr) return null;
-    for (let i = arr.length - 1; i >= 0; i--) {
-      if (arr[i] !== null && arr[i] !== undefined && isFinite(arr[i])) return arr[i];
-    }
-    return null;
+  function avgCur(d, k, i, model) {
+    const a=Fin.valueAt(model,k,i),j=Fin.priorIndex(model,i),b=Fin.valueAt(model,k,j);
+    if(a===null) return null;
+    return j>=0&&b!==null?{v:(a+b)/2,avg:true}:{v:a,avg:false};
   }
 
   /* ================= 科目名称与来源 ================= */
@@ -107,7 +97,7 @@ window.CalcDoc = (function () {
   function ratioInput(key, model, i, tax) {
     const d = model.data;
     const g = function (k) { return (d[k] && d[k][i] !== null && d[k][i] !== undefined) ? d[k][i] : null; };
-    const m = function (k) { return avgCur(d, k, i); };
+    const m = function (k) { return avgCur(d, k, i, model); };
     const pair = function (nv, nt, dv, dt) {
       if (nv === null || dv === null || !dv) return null;
       return { num: nv, den: dv, numText: nt, denText: dt };
@@ -128,37 +118,25 @@ window.CalcDoc = (function () {
         return pair(g('netProfit'), '净利润 ' + money(g('netProfit')), a.v, avgTxt(a, '总资产'));
       }
       case 'roic': {
-        const ebit = g('ebit');
-        if (ebit === null) return null;
-        const t = tax || 0.25;
-        const nopat = ebit * (1 - t);
-        const idv = g('interestDebt') || 0, eqv = g('equity') || 0;
-        const den = idv + eqv;
-        if (!den) return null;
-        return pair(nopat, 'NOPAT = EBIT × (1 − 税率) = ' + money(ebit) + ' × (1 − ' + pct(t) + ') = ' + money(nopat),
-          den, '(有息负债 + 所有者权益) = ' + money(idv) + ' + ' + money(eqv) + ' = ' + money(den));
+        const v=Fin.roicDetail(model,i);
+        if (v.value===null) return null;
+        return pair(v.nopat,'NOPAT = EBIT '+money(v.ebit)+' × (1 − 历史有效税率 '+pct(v.taxRate)+')',
+          v.capital,'期末 '+(v.coverage==='borrowingsOnly'?'借款代理值':'有息负债')+' '+money(v.debt)+' + 权益 '+money(v.equity));
       }
-      case 'revGrowth': {
-        if (i === 0 || g('revenue') === null || d.revenue[i - 1] === null) return null;
-        const prev = d.revenue[i - 1];
-        return pair(g('revenue') - prev, '(' + money(g('revenue')) + ' − ' + money(prev) + ')', Math.abs(prev), '|' + money(prev) + '|');
-      }
-      case 'npGrowth': {
-        if (i === 0 || g('netProfit') === null || d.netProfit[i - 1] === null) return null;
-        const prev = d.netProfit[i - 1];
-        return pair(g('netProfit') - prev, '(' + money(g('netProfit')) + ' − ' + money(prev) + ')', Math.abs(prev), '|' + money(prev) + '|');
-      }
+      case 'revGrowth':
+      case 'npGrowth':
       case 'taGrowth': {
-        if (i === 0 || g('totalAssets') === null || d.totalAssets[i - 1] === null) return null;
-        const prev = d.totalAssets[i - 1];
-        return pair(g('totalAssets') - prev, '(' + money(g('totalAssets')) + ' − ' + money(prev) + ')', Math.abs(prev), '|' + money(prev) + '|');
+        const k={revGrowth:'revenue',npGrowth:'netProfit',taGrowth:'totalAssets'}[key];
+        const x=Fin.growthDetail(model,k,i);
+        return x.value===null?null:pair(x.current-x.prior,'('+money(x.current)+' − '+money(x.prior)+')',Math.abs(x.prior),'|'+money(x.prior)+'|');
       }
       case 'debtRatio': return pair(g('totalLiabilities'), '负债合计 ' + money(g('totalLiabilities')), g('totalAssets'), '资产总计 ' + money(g('totalAssets')));
       case 'currentRatio': return pair(g('currentAssets'), '流动资产 ' + money(g('currentAssets')), g('currentLiabilities'), '流动负债 ' + money(g('currentLiabilities')));
       case 'quickRatio': {
         const ca = g('currentAssets'), inv = g('inventory');
         if (ca === null) return null;
-        const q = ca - (inv || 0);
+        if (!Number.isFinite(inv)) return null;
+        const q = ca - inv;
         return pair(q, '流动资产 − 存货 = ' + money(ca) + ' − ' + money(inv || 0) + ' = ' + money(q), g('currentLiabilities'), '流动负债 ' + money(g('currentLiabilities')));
       }
       case 'intCover': {
@@ -214,7 +192,7 @@ window.CalcDoc = (function () {
     netMargin: '净利率 = 净利润 ÷ 营业收入',
     roe: 'ROE = 净利润 ÷ 平均所有者权益',
     roa: 'ROA = 净利润 ÷ 平均总资产',
-    roic: 'ROIC = EBIT×(1−税率) ÷ (有息负债 + 所有者权益)',
+    roic: 'ROIC = EBIT×(1−当期所得税费用÷正的税前利润) ÷ 期末投入资本',
     revGrowth: '营收增速 = (本期营收 − 上期营收) ÷ |上期营收|',
     npGrowth: '净利增速 = (本期净利 − 上期净利) ÷ |上期净利|',
     taGrowth: '总资产增速 = (本期总资产 − 上期总资产) ÷ |上期总资产|',
@@ -259,7 +237,7 @@ window.CalcDoc = (function () {
     const F = window.Fin || {};
     if (F.withProvenance) model = F.withProvenance(model);
     const n = model.periods.length;
-    const i = n - 1;
+    const i = Math.max(0,F.baseIndex(model));
     const unit = model.unit === '元' ? '元' : ('元（原表 ' + model.unit + '）');
     const md = [];
     // 某科目某期的取值（缺数据统一返回 null）
@@ -342,7 +320,7 @@ window.CalcDoc = (function () {
     md.push('说明：「原表」指该科目直接取自导入的报表；「系统补全」指原表未提供该科目（或该期为空），由其他科目按公式推导：' +
       '毛利润 = 营业收入 − 营业成本；营业利润 = 毛利润 − 销售/管理/研发/财务费用；EBIT = 营业利润 + 财务费用；' +
       '净利润 = 利润总额 − 所得税；借款代理值 = 短期借款 + 长期借款（仅覆盖两类借款）；自由现金流 = 经营现金流 − 资本开支；总资产、总负债、所有者权益三者知二补一。' +
-      '成本费用类科目统一按正数口径列示（原表为负数时已取反）。');
+      '成本及部分经营费用在原表统一负列示时按正数归集；所得税保留原符号。');
     if (r.series && r.series.grossMargin && r.series.grossMargin[i] === null) {
       md.push('');
       md.push('注意：部分科目缺失时，对应比率不参与计算与评分，页面显示为 —。');
@@ -365,11 +343,11 @@ window.CalcDoc = (function () {
       const series = r.series[mt.key] || [];
       const v = series[i];
       md.push('');
-      md.push('#### ' + mt.label);
+      md.push('#### ' + (mt.key==='roic'&&r.details.roic[i]?.coverage==='borrowingsOnly'?'简化 ROIC（借款代理口径）':mt.label));
       md.push('- 公式：' + (FORMULA[mt.key] || mt.key));
-      const inp = ratioInput(mt.key, model, i, (model.assumptions || {}).taxRate);
+      const inp = v===null || v===undefined ? null : ratioInput(mt.key, model, i);
       if (!inp) {
-        md.push('- 代入：—（缺少所需科目，无法计算；页面显示 — 且不参与评分）');
+        md.push('- 代入：—（'+(r.details[mt.key]?.[i]?.reason||'缺少所需科目或口径不适用')+'）');
       } else if (inp.expr) {
         md.push('- 代入：' + inp.expr);
         md.push('- 汇总：' + inp.mid + ' → 展示值 ' + shown(mt, v));
@@ -378,15 +356,15 @@ window.CalcDoc = (function () {
         md.push('- 中间结果：' + num(inp.num / inp.den, 6) + ' → 展示值 ' + shown(mt, v));
       }
       if (inp) md.push('- 结果（' + model.periods[i] + '）：' + shown(mt, v) + '；评分：' + scoreText(mt, v));
-      const seq = series.map(function (sv, yi) { return model.periods[yi] + '：' + shown(mt, sv); }).join('；');
+      const seq = series.map(function (sv, yi) { return model.periods[yi] + '：' + shown(mt, sv)+(mt.key==='roic'&&sv!==null&&r.details.roic[yi]?.coverage==='borrowingsOnly'?'（借款代理口径）':''); }).join('；');
       md.push('- ' + seqLabel + '：' + seq);
     });
 
     /* 三、杜邦分解 */
     if (analysis.dupont) {
       const dp = analysis.dupont;
-      const taAvg = avgCur(model.data, 'totalAssets', i);
-      const eqAvg = avgCur(model.data, 'equity', i);
+      const taAvg = avgCur(model.data, 'totalAssets', i, model);
+      const eqAvg = avgCur(model.data, 'equity', i, model);
       md.push('');
       md.push('## 三、杜邦分解（' + dp.period + '）');
       md.push('');
@@ -452,14 +430,15 @@ window.CalcDoc = (function () {
       const a = dc.assumptions;
       md.push('');
       md.push('## 五、DCF 估值（自由现金流折现）');
+      md.push('基准期 '+dc.basePeriod+'，输出级别 '+({ev:'仅企业价值',equityValue:'股权价值',perShare:'每股价值'}[dc.level])+(dc.debtCoverage==='borrowingsOnly'?'，已确认采用借款代理口径':'')+'。');
       md.push('');
       md.push('### 5.1 假设（假设面板可改；初始值由历史数据自动推导）');
       md.push('');
       md.push(table(['假设', '取值', '推导口径'], [
         ['预测期 H', dc.horizon + ' 年', '面板设置'],
-        ['营收增速 g₁', pct(a.growth), '营收 CAGR = (最新营收÷最早营收)^(1/(期数−1)) − 1，截断在 −5%~35%'],
+        ['营收增速 g₁', pct(a.growth), '历史 CAGR '+F.cagrText(dc.cagr)+'；自动预测限幅 −5%~35%'],
         ['EBIT 利润率', pct(a.ebitMargin), '最近一期 EBIT ÷ 营业收入'],
-        ['税率 t', pct(a.taxRate), '最近一期 所得税 ÷ 利润总额，截断在 0~35%'],
+        ['税率 t', pct(a.taxRate), '当期有效历史税率；缺失采用预测默认值'],
         ['折旧摊销/营收', pct(a.daRatio), '最近一期 折旧摊销 ÷ 营收（缺数据用 3%）'],
         ['资本开支/营收', pct(a.capexRatio), '最近一期 资本开支 ÷ 营收（缺数据用 6%）'],
         ['净营运资本/营收', pct(a.nwcRatio), '（应收+存货−应付）÷ 营收（缺数据用 15%）'],
@@ -469,7 +448,7 @@ window.CalcDoc = (function () {
         ['β（贝塔）', num(a.beta), '面板设置'],
         ['债务成本 kd', pct(a.kd), '面板设置']
       ]));
-
+      md.push('假设来源：'+Object.entries(dc.assumptionMeta).map(([k,v])=>k+'='+({user:'用户输入',derived:'历史推导',default:'预测默认'}[v.kind])).join('、'));
       md.push('');
       md.push('### 5.2 折现率 WACC（CAPM）');
       md.push('');
@@ -481,7 +460,8 @@ window.CalcDoc = (function () {
         : '未填股价/股本 → 以最近一期所有者权益参与权重（见下）';
       md.push('- 资本权重：' + capTxt);
       md.push('  - E 占比 We = ' + pct(dc.we) + '，D（有息负债）占比 Wd = ' + pct(dc.wd));
-      md.push('- **WACC = ke × We + kd′ × Wd = ' + pct(dc.ke, 2) + ' × ' + pct(dc.we) + ' + ' + pct(dc.kd, 2) + ' × ' + pct(dc.wd) + ' = ' + pct(dc.wacc, 2) + '**');
+      if (dc.waccSource==='user') md.push('- **手动 WACC = '+pct(dc.wacc,2)+'**');
+      else md.push('- **WACC = ke × We + kd′ × Wd = ' + pct(dc.ke, 2) + ' × ' + pct(dc.we) + ' + ' + pct(dc.kd, 2) + ' × ' + pct(dc.wd) + ' = ' + pct(dc.wacc, 2) + '**');
       md.push('');
       md.push('### 5.3 预测期自由现金流 FCFF');
       md.push('');
@@ -501,14 +481,14 @@ window.CalcDoc = (function () {
       md.push('- 现值 PV(TV) = TV ÷ (1 + WACC)^H = ' + money(dc.tv) + ' ÷ ' + num(Math.pow(1 + dc.wacc, dc.horizon), 4) + ' = ' + money(dc.pvTv));
       md.push('- 预测期现值合计 ΣPV(FCFF) = ' + money(dc.pvFcff));
       md.push('- 企业价值 EV = ΣPV(FCFF) + PV(TV) = ' + money(dc.pvFcff) + ' + ' + money(dc.pvTv) + ' = **' + money(dc.ev) + '**（终值占比 ' + pct(dc.tvShare, 0) + '）');
-      md.push('- 净债务 = ' + F.debtInputLabel(model) + ' ' + money(lastValid(model.data.interestDebt) || 0) + ' − 货币资金 ' + money(lastValid(model.data.cash) || 0) + ' = ' + money(dc.netDebt) + '（取最近一期有效值）');
+      md.push('- 净债务 = ' + F.debtInputLabel(model) + ' ' + money(dc.debtValue) + ' − 货币资金 ' + money(dc.cashValue) + ' = ' + money(dc.netDebt) + '（基准财年）');
       md.push('- **股权价值 = EV − 净债务 = ' + money(dc.equityValue) + '**' + (dc.perShare !== null
         ? '；÷ 股本 ' + sharesTxt + ' = **每股 ' + num(dc.perShare) + ' 元**' + (dc.price ? '（现价 ' + priceTxt + '，空间 ' + signed(dc.upside, 0) + '）' : '（未填股价，暂不计算较现价空间）')
-        : '（未填股价/股本，页面以股权价值展示）'));
+        : '（每股价值不可计算）'));
       md.push('');
       md.push('### 5.5 敏感性分析');
       md.push('');
-      md.push('对 WACC 与 g 各取 −1% / −0.5% / 0 / +0.5% / +1% 五档重跑上述全流程（中心格为基准情形），得到' + (dc.perShare !== null ? '每股价值' : '股权价值') + '矩阵。');
+      md.push('对 WACC 与 g 各取 −1% / −0.5% / 0 / +0.5% / +1% 五档重跑上述全流程（中心格为基准情形），得到' + ({ev:'企业价值 EV',equityValue:'股权价值',perShare:'每股价值'}[dc.level]) + '矩阵。');
     }
 
     /* 六、相对估值 */
@@ -519,9 +499,9 @@ window.CalcDoc = (function () {
       md.push('');
       if (rel.marketCap) {
         md.push('- 市值 = 股价 × 股本 = ' + num(model.assumptions.price) + ' 元 × ' + num(model.assumptions.shares) + ' 亿股 = ' + money(rel.marketCap));
-        const nd = (lastValid(model.data.interestDebt) || 0) - (lastValid(model.data.cash) || 0);   // 与 fin.js relative() 一致
+        const nd = rel.netDebt;
         md.push('- 企业价值 EV = 市值 + 净债务 = ' + money(rel.marketCap) + ' + ' + (nd < 0 ? '（' + money(nd) + '）' : money(nd)) + ' = ' + money(rel.ev));
-        md.push('- EBITDA = EBIT + 折旧摊销 = ' + money(lastValid(model.data.ebit)) + ' + ' + money(lastValid(model.data.depreciation) || 0) + ' = ' + money(rel.ebitda) + '（各科目取最近一期有效值）');
+        md.push('- EBITDA = EBIT + 折旧摊销 = ' + money(rel.ebit) + ' + ' + money(rel.da) + ' = ' + money(rel.ebitda) + '（基准财年 ' + rel.basePeriod + '）');
         md.push('');
         md.push(table(['倍数', '公式', '代入', '结果'], [
           ['PE', '市值 ÷ 净利润', money(rel.marketCap) + ' ÷ ' + money(rel.np), num(rel.pe) + 'x'],
@@ -584,7 +564,7 @@ window.CalcDoc = (function () {
     md.push('');
     md.push('- 「平均」科目默认（期初+期末）/2；首期缺上期时用当期值，文档中已逐项标注。');
     md.push('- 利息保障倍数仅在财务费用 > 0 时计算（财务费用为负即利息净收入，无保障倍数概念）。');
-    md.push('- DCF 的净债务、相对估值的 EBITDA 取各科目最近一期的有效值（最近一期为空时自动前移）。');
+    md.push('- DCF 的净债务、相对估值的 EBITDA 均取同一基准财年，缺失不跨年补齐。');
     md.push('- 第七节的行业区间为内置经验基准，非真实同业披露数据；导入同业数据后的排名见第八节及页面「行业对比」。');
     md.push('- 表中数字均为四舍五入后的显示值，用显示值逐项复算可能与最终结果有尾差；页面与本文档使用同一批未舍入的中间值。');
     md.push('- 本文档由页面同一套计算引擎（Fin.analyze）实时生成；修改假设面板后重新下载即为最新口径。');

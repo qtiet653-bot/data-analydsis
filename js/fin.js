@@ -203,7 +203,7 @@ window.Fin = (function () {
       const priority = /^(归属于母公司|少数股东|负债和)/.test(normalizeLabel(label)) ? 0 : 1;
       const values = targets.map((_,i) => amount(row[i + 1], part.unit, key));
       const valid = values.filter(Number.isFinite);
-      const flip = !part.keys && ['cost','selling','admin','rnd','tax'].includes(key)
+      const flip = !part.keys && ['cost','selling','admin','rnd'].includes(key)
         && valid.length && valid.every(v => v < 0);
       targets.forEach(function (col,i) {
         const prev = col.cells[key];
@@ -329,10 +329,12 @@ window.Fin = (function () {
       type:'financial', name:name || '未命名公司', createdAt:Date.now(), unit:opts.unit || '元',
       periods, periodMeta, data, cellMeta, rawMap:rawView(cellMeta), sources,
       source:opts.source || null, unmatched:[...unmatched].slice(0,30), inputWarnings:[...warnings],
-      assumptions:Object.assign(defaultAssumptions(),opts.assumptions || {})
+      assumptions:Object.assign({},opts.assumptions || {})
     };
     if (unmatched.size) warnings.add('以下科目未识别，已忽略：' + [...unmatched].slice(0,6).join('、') + (unmatched.size>6?' 等':''));
-    model.assumptions = autoAssumptions(model);
+    const resolved = resolveAssumptions(model);
+    model.assumptions = resolved.assumptions;
+    model.assumptionMeta = resolved.assumptionMeta;
     provenance(model).checks.filter(c=>!c.ok).forEach(c=>warnings.add(c.period + ' ' + c.text));
     return {model,warnings:[...warnings],matched:[...matched],unmatched:[...unmatched]};
   }
@@ -349,14 +351,9 @@ window.Fin = (function () {
 
   // 跟随现有估值所读的最后一个有效输入，仅标注来源与覆盖范围。
   function debtInputLabel(model) {
-    const values = model.data.interestDebt || [];
-    for (let i = values.length - 1; i >= 0; --i) {
-      if (!Number.isFinite(values[i])) continue;
-      const meta = model.cellMeta?.interestDebt?.[i];
-      if (meta?.coverage === 'borrowingsOnly') return '借款代理值（假设仅含短借和长借）';
-      return meta?.kind === 'reported' ? '有息负债' : '有息负债（来源待核验）';
-    }
-    return '有息负债（未知，现有估值按零代入）';
+    const debt=debtAt(model,baseIndex(model),true);
+    if (debt.coverage==='borrowingsOnly') return '借款代理值（假设仅含短借和长借）';
+    return debt.value===null?'有息负债（未知）':'有息负债';
   }
 
   // 内存中适配旧模型，不修改备份、记录 ID、金额或原有估值假设。
@@ -402,7 +399,9 @@ window.Fin = (function () {
       kd: 0.04,
       g: 0.025,
       price: null,
-      shares: null        // 亿股
+      shares: null,       // 亿股
+      wacc: null,         // 用户手动指定；null 为自动计算
+      useBorrowingsProxy: false
     };
   }
 
@@ -412,89 +411,212 @@ window.Fin = (function () {
     return null;
   }
 
-  function ratioOf(a, b) { return (a === null || b === null || !b) ? null : a / b; }
+  function periodAt(model, i) {
+    return model.periodMeta?.[i] || periodInfo(model.periods[i]);
+  }
 
-  function autoAssumptions(model) {
-    const d = model.data;
-    const a = Object.assign(defaultAssumptions(), model.assumptions || {});
-    const n = model.periods.length;
-    const rev = d.revenue || [];
-    const revLast = lastValid(rev);
-    const ebit = lastValid(d.ebit || []);
-    const tp = lastValid(d.totalProfit || []);
-    const tax = lastValid(d.tax || []);
-    const da = lastValid(d.depreciation || []);
-    const capex = lastValid(d.capex || []);
-    const nwc = nwcOf(model, n - 1);
+  function actualYear(model, i) {
+    const p = periodAt(model, i);
+    return p.type === 'FY' && p.status === 'actual' && Number.isInteger(p.fiscalYear);
+  }
 
-    if (a.growth === null) {
-      const first = rev.find(function (v) { return v !== null && v > 0; });
-      const years = rev.filter(function (v) { return v !== null && v > 0; }).length - 1;
-      let cagr = null;
-      if (first && revLast && years > 0) cagr = Math.pow(revLast / first, 1 / years) - 1;
-      a.growth = Math.max(-0.05, Math.min(0.35, cagr === null ? 0.1 : cagr));
+  function baseIndex(model) {
+    const indexes = model.periods.map((_,i)=>i).filter(i=>actualYear(model,i));
+    if (!indexes.length) return -1;
+    const year = Math.max(...indexes.map(i=>periodAt(model,i).fiscalYear));
+    const latest = indexes.filter(i=>periodAt(model,i).fiscalYear===year);
+    return latest.length === 1 ? latest[0] : -1;
+  }
+
+  function comparable(model, i, j) {
+    if (!actualYear(model,i) || !actualYear(model,j)) return false;
+    const a = periodAt(model,i), b = periodAt(model,j);
+    if (a.scope !== b.scope || a.currency !== b.currency) return false;
+    // 口径不明的多份报告不能默认为可比；单次导入可按同一表格的列头比较。
+    if ((a.scope === 'unknown' || a.currency === 'unknown') && (model.sources?.length || 0)>1) return false;
+    return true;
+  }
+
+  function priorIndex(model,i) {
+    if (!actualYear(model,i)) return -1;
+    const year = periodAt(model,i).fiscalYear;
+    const found = model.periods.map((_,j)=>j).filter(j=>comparable(model,i,j) &&
+      periodAt(model,j).fiscalYear===year-1);
+    return found.length===1 ? found[0] : -1;
+  }
+
+  function valueAt(model,k,i) {
+    const v = model.data[k]?.[i], meta = model.cellMeta?.[k]?.[i];
+    return Number.isFinite(v) && meta?.kind !== 'unknown' && meta?.kind !== 'missing' ? v : null;
+  }
+
+  function compatibleCells(model,i,keys) {
+    const p=periodAt(model,i);
+    if (p.scope!=='unknown' && p.currency!=='unknown') return true;
+    if ((model.sources?.length||0)<=1) return true;
+    const ids=keys.map(k=>model.cellMeta?.[k]?.[i]?.sourceId);
+    return ids.every(id=>id && id===ids[0]);
+  }
+
+  function growthDetail(model,k,i) {
+    const j=priorIndex(model,i), a=valueAt(model,k,i), b=valueAt(model,k,j);
+    const detail={value:null, priorIndex:j, current:a, prior:b, reason:null};
+    if (model.periods.filter((_,k)=>comparable(model,i,k) && periodAt(model,k).fiscalYear===periodAt(model,i).fiscalYear).length!==1) detail.reason='本期年度口径不唯一';
+    else if (j<0) detail.reason='缺少唯一可比的上一个实际财年';
+    else if (a===null || b===null) detail.reason='本期或上期缺少可核验数值';
+    else if (b===0) detail.reason='上期基数为零';
+    else if (k==='netProfit' && b<0 && a>=0) detail.reason=a>0?'扭亏':'亏损转为盈亏平衡';
+    else detail.value=(a-b)/Math.abs(b);
+    return detail;
+  }
+
+  function cagrOf(model,k) {
+    const end=baseIndex(model);
+    const unavailable={value:null,start:null,end:null,years:null,gaps:[],reason:'缺少唯一可比的正值年度端点'};
+    if (end<0) return unavailable;
+    const candidates=model.periods.map((_,i)=>i).filter(i=>comparable(model,i,end))
+      .sort((a,b)=>periodAt(model,a).fiscalYear-periodAt(model,b).fiscalYear);
+    const years=candidates.map(i=>periodAt(model,i).fiscalYear);
+    if (new Set(years).size!==years.length) return unavailable;
+    const endpoints=candidates.filter(i=>valueAt(model,k,i)>0);
+    if (endpoints.length<2) return unavailable;
+    const first=endpoints[0], last=endpoints.at(-1);
+    // 不把已披露为零/亏损的边界偷偷替换为较早的正值。
+    const observed=candidates.filter(i=>valueAt(model,k,i)!==null);
+    if (observed[0]!==first || observed.at(-1)!==last) return unavailable;
+    const from=periodAt(model,first).fiscalYear, to=periodAt(model,last).fiscalYear;
+    const gaps=[];
+    for(let y=from+1;y<to;y++) {
+      if (!candidates.some(i=>periodAt(model,i).fiscalYear===y && valueAt(model,k,i)!==null)) gaps.push(y);
     }
-    if (a.ebitMargin === null) a.ebitMargin = ratioOf(ebit, revLast) || 0.1;
-    if (a.taxRate === null) a.taxRate = (tax !== null && tp) ? Math.max(0, Math.min(0.35, tax / tp)) : 0.25;
-    if (a.daRatio === null) a.daRatio = ratioOf(da, revLast) || 0.03;
-    if (a.capexRatio === null) a.capexRatio = ratioOf(capex, revLast) || 0.06;
-    if (a.nwcRatio === null) a.nwcRatio = ratioOf(nwc, revLast) || 0.15;
-    return a;
+    const v=Math.pow(valueAt(model,k,last)/valueAt(model,k,first),1/(to-from))-1;
+    return {value:Number.isFinite(v)?v:null,start:model.periods[first],end:model.periods[last],years:to-from,gaps,reason:null};
   }
 
-  function nwcOf(model, i) {
-    const d = model.data;
-    const g = function (k) { return (d[k] && d[k][i] !== null) ? d[k][i] : null; };
-    const r = g('receivables') || 0, inv = g('inventory') || 0, p = g('payables') || 0;
-    if (g('receivables') === null && g('inventory') === null && g('payables') === null) return null;
-    return r + inv - p;
+  function cagrText(detail) {
+    return detail.value===null?'—（'+detail.reason+'）':pct(detail.value)+'（'+detail.start+'–'+detail.end+'，'+detail.years+' 年'+
+      (detail.gaps.length?'，缺期 '+detail.gaps.join('、'):'')+'）';
   }
+
+  function taxDetail(model,i) {
+    const rawTax=valueAt(model,'tax',i), profit=valueAt(model,'totalProfit',i);
+    const tax=model.cellMeta?.tax?.[i]?.signReversed && rawTax!==null ? -rawTax : rawTax;
+    const rate=ratioOf(tax,profit);
+    return compatibleCells(model,i,["tax","totalProfit"]) && profit>0 && rate!==null && rate>=0 && rate<=1 ? rate : null;
+  }
+
+  function debtAt(model,i,allowProxy) {
+    const v=valueAt(model,'interestDebt',i), meta=model.cellMeta?.interestDebt?.[i];
+    if (v===null || v<0) return {value:null,reason:'有息负债未披露或不可核验'};
+    if (meta?.coverage==='borrowingsOnly') return allowProxy?
+      {value:v,coverage:'borrowingsOnly'}:{value:null,reason:'借款代理值尚未确认使用'};
+    if (meta && meta.coverage!=='reportedTotal' && meta.kind!=='reported') return {value:null,reason:'有息负债来源不可核验'};
+    return {value:v,coverage:'reportedTotal'};
+  }
+
+  function roicDetail(model,i) {
+    const taxRate=taxDetail(model,i), debt=debtAt(model,i,true);
+    const ebit=valueAt(model,'ebit',i), equity=valueAt(model,'equity',i);
+    const result={value:null,taxRate,ebit,equity,debt:debt.value,coverage:debt.coverage,reason:null};
+    if (!actualYear(model,i)) result.reason='非实际年度';
+    else if (!compatibleCells(model,i,['ebit','tax','totalProfit','equity','interestDebt'])) result.reason='报表范围或币种无法确认一致';
+    else if (taxRate===null) result.reason='缺少有效历史税率（正税前利润与 0–100% 税率）';
+    else if (ebit===null || equity===null || debt.value===null) result.reason=debt.reason || '缺少同年 EBIT 或权益';
+    else if (debt.value+equity<=0) result.reason='期末投入资本非正';
+    else {
+      result.nopat=ebit*(1-taxRate);
+      result.capital=debt.value+equity;
+      result.value=ratioOf(result.nopat,result.capital);
+    }
+    return result;
+  }
+
+  function ratioOf(a,b) {
+    if (!Number.isFinite(a)||!Number.isFinite(b)||b===0) return null;
+    const r=a/b;
+    return Number.isFinite(r)?r:null;
+  }
+
+  function nwcOf(model,i) {
+    const v=['receivables','inventory','payables'].map(k=>valueAt(model,k,i));
+    return v.every(Number.isFinite)?v[0]+v[1]-v[2]:null;
+  }
+
+  // 先合并场景设置，之后只为缺失项求值。旧备份里已有的假设继续作为显式值。
+  function resolveAssumptions(model,overrides={}) {
+    overrides=overrides||{};
+    const base=baseIndex(model), revenue=valueAt(model,'revenue',base);
+    const cagr=cagrOf(model,'revenue'), defaulted=defaultAssumptions();
+    const derived={growth:cagr.value===null?null:Math.max(-0.05,Math.min(0.35,cagr.value)),
+      ebitMargin:ratioOf(valueAt(model,'ebit',base),revenue),taxRate:taxDetail(model,base),
+      daRatio:ratioOf(valueAt(model,'depreciation',base),revenue),
+      capexRatio:ratioOf(valueAt(model,'capex',base),revenue),nwcRatio:ratioOf(nwcOf(model,base),revenue)};
+    const fallbacks={growth:.1,ebitMargin:.1,taxRate:.25,daRatio:.03,capexRatio:.06,nwcRatio:.15};
+    const a={},meta={};
+    for(const key of Object.keys(defaulted)) {
+      const direct=Object.prototype.hasOwnProperty.call(overrides,key);
+      const stored=model.assumptions?.[key], old=model.assumptionMeta?.[key];
+      const v=direct?overrides[key]:stored;
+      const automatic=!direct && old && old.kind!=='user' && old.value===v;
+      if (v!==null && v!==undefined && v!=='' && !automatic) {
+        a[key]=v; meta[key]={kind:'user',value:v};
+      } else if (Number.isFinite(derived[key])) {
+        a[key]=derived[key]; meta[key]={kind:'derived',value:a[key],basePeriod:model.periods[base]??null};
+      } else {
+        a[key]=fallbacks[key]??defaulted[key]; meta[key]={kind:'default',value:a[key]};
+      }
+    }
+    return {assumptions:a,assumptionMeta:meta,baseIndex:base,basePeriod:model.periods[base]??null,cagr};
+  }
+
+  function autoAssumptions(model) { return resolveAssumptions(model).assumptions; }
 
   /* ================= 比率 ================= */
 
-  function avgCur(d, k, i) {
-    const arr = d[k];
-    if (!arr || arr[i] === null) return null;
-    if (i > 0 && arr[i - 1] !== null) return (arr[i] + arr[i - 1]) / 2;
-    return arr[i];
+  function avgCur(d, k, i, model) {
+    const a=model?valueAt(model,k,i):d[k]?.[i];
+    if (!Number.isFinite(a)) return null;
+    const j=model?priorIndex(model,i):i-1;
+    const b=model?valueAt(model,k,j):d[k]?.[j];
+    return j>=0&&Number.isFinite(b)?(a+b)/2:a;
   }
 
   const METRICS = [
     // 盈利能力
-    { key: 'grossMargin', label: '毛利率', group: 'profit', fmt: 'pct', calc: function (d, i) { return ratioOf(d.grossProfit[i], d.revenue[i]); }, bands: [0.40, 0.25, 0.15] },
-    { key: 'opMargin', label: '营业利润率', group: 'profit', fmt: 'pct', calc: function (d, i) { return ratioOf(d.operatingProfit[i], d.revenue[i]); }, bands: [0.18, 0.10, 0.05] },
-    { key: 'netMargin', label: '净利率', group: 'profit', fmt: 'pct', calc: function (d, i) { return ratioOf(d.netProfit[i], d.revenue[i]); }, bands: [0.15, 0.08, 0.03] },
-    { key: 'roe', label: 'ROE', group: 'profit', fmt: 'pct', calc: function (d, i, m) { return ratioOf(d.netProfit[i], avgCur(d, 'equity', i)); }, bands: [0.15, 0.10, 0.05] },
-    { key: 'roa', label: 'ROA', group: 'profit', fmt: 'pct', calc: function (d, i) { return ratioOf(d.netProfit[i], avgCur(d, 'totalAssets', i)); }, bands: [0.08, 0.05, 0.02] },
-    { key: 'roic', label: 'ROIC', group: 'profit', fmt: 'pct', calc: function (d, i, m) { return ratioOf(d.ebit[i] * (1 - (m.assumptions.taxRate || 0.25)), (d.interestDebt[i] || 0) + (d.equity[i] || 0)); }, bands: [0.12, 0.08, 0.04] },
+    { key: 'grossMargin', label: '毛利率', group: 'profit', fmt: 'pct', calc: function (d, i, m) { return ratioOf(d.grossProfit[i], d.revenue[i]); }, bands: [0.40, 0.25, 0.15] },
+    { key: 'opMargin', label: '营业利润率', group: 'profit', fmt: 'pct', calc: function (d, i, m) { return ratioOf(d.operatingProfit[i], d.revenue[i]); }, bands: [0.18, 0.10, 0.05] },
+    { key: 'netMargin', label: '净利率', group: 'profit', fmt: 'pct', calc: function (d, i, m) { return ratioOf(d.netProfit[i], d.revenue[i]); }, bands: [0.15, 0.08, 0.03] },
+    { key: 'roe', label: 'ROE', group: 'profit', fmt: 'pct', calc: function (d, i, m) { return ratioOf(d.netProfit[i], avgCur(d, 'equity', i, m)); }, bands: [0.15, 0.10, 0.05] },
+    { key: 'roa', label: 'ROA', group: 'profit', fmt: 'pct', calc: function (d, i, m) { return ratioOf(d.netProfit[i], avgCur(d, 'totalAssets', i, m)); }, bands: [0.08, 0.05, 0.02] },
+    { key: 'roic', label: 'ROIC', group: 'profit', fmt: 'pct', calc: function (d, i, m) { return roicDetail(m,i).value; }, bands: [0.12, 0.08, 0.04] },
 
     // 成长
-    { key: 'revGrowth', label: '营收增速', group: 'growth', fmt: 'pct', calc: function (d, i) { return i === 0 ? null : ratioOf(d.revenue[i] - d.revenue[i - 1], Math.abs(d.revenue[i - 1])); }, bands: [0.20, 0.10, 0] },
-    { key: 'npGrowth', label: '净利增速', group: 'growth', fmt: 'pct', calc: function (d, i) { return i === 0 ? null : ratioOf(d.netProfit[i] - d.netProfit[i - 1], Math.abs(d.netProfit[i - 1])); }, bands: [0.20, 0.10, 0] },
-    { key: 'taGrowth', label: '总资产增速', group: 'growth', fmt: 'pct', calc: function (d, i) { return i === 0 ? null : ratioOf(d.totalAssets[i] - d.totalAssets[i - 1], Math.abs(d.totalAssets[i - 1])); }, bands: [0.15, 0.08, 0] },
+    { key: 'revGrowth', label: '营收增速', group: 'growth', fmt: 'pct', calc: function (d,i,m) { return growthDetail(m,'revenue',i).value; }, bands: [0.20, 0.10, 0] },
+    { key: 'npGrowth', label: '净利增速', group: 'growth', fmt: 'pct', calc: function (d,i,m) { return growthDetail(m,'netProfit',i).value; }, bands: [0.20, 0.10, 0] },
+    { key: 'taGrowth', label: '总资产增速', group: 'growth', fmt: 'pct', calc: function (d,i,m) { return growthDetail(m,'totalAssets',i).value; }, bands: [0.15, 0.08, 0] },
 
     // 偿债
-    { key: 'debtRatio', label: '资产负债率', group: 'solvency', fmt: 'pct', lower: true, calc: function (d, i) { return ratioOf(d.totalLiabilities[i], d.totalAssets[i]); }, bands: [0.40, 0.60, 0.70] },
-    { key: 'currentRatio', label: '流动比率', group: 'solvency', fmt: 'x', calc: function (d, i) { return ratioOf(d.currentAssets[i], d.currentLiabilities[i]); }, bands: [1.5, 1.2, 1.0] },
-    { key: 'quickRatio', label: '速动比率', group: 'solvency', fmt: 'x', calc: function (d, i) { const ca = d.currentAssets[i], inv = d.inventory[i] || 0; return ratioOf(ca === null ? null : ca - inv, d.currentLiabilities[i]); }, bands: [1.0, 0.8, 0.5] },
-    { key: 'intCover', label: '利息保障倍数', group: 'solvency', fmt: 'x', calc: function (d, i) { return d.finance[i] > 0 ? ratioOf(d.ebit[i], d.finance[i]) : null; }, bands: [8, 4, 2] },
+    { key: 'debtRatio', label: '资产负债率', group: 'solvency', fmt: 'pct', lower: true, calc: function (d, i, m) { return ratioOf(d.totalLiabilities[i], d.totalAssets[i]); }, bands: [0.40, 0.60, 0.70] },
+    { key: 'currentRatio', label: '流动比率', group: 'solvency', fmt: 'x', calc: function (d, i, m) { return ratioOf(d.currentAssets[i], d.currentLiabilities[i]); }, bands: [1.5, 1.2, 1.0] },
+    { key: 'quickRatio', label: '速动比率', group: 'solvency', fmt: 'x', calc: function (d, i, m) { const ca = d.currentAssets[i], inv = d.inventory?.[i]; return ratioOf(!Number.isFinite(ca)||!Number.isFinite(inv) ? null : ca - inv, d.currentLiabilities[i]); }, bands: [1.0, 0.8, 0.5] },
+    { key: 'intCover', label: '利息保障倍数', group: 'solvency', fmt: 'x', calc: function (d, i, m) { return d.finance[i] > 0 ? ratioOf(d.ebit[i], d.finance[i]) : null; }, bands: [8, 4, 2] },
 
     // 营运
-    { key: 'taTurn', label: '总资产周转率', group: 'efficiency', fmt: 'x', calc: function (d, i) { return ratioOf(d.revenue[i], avgCur(d, 'totalAssets', i)); }, bands: [0.8, 0.5, 0.3] },
-    { key: 'invTurn', label: '存货周转率', group: 'efficiency', fmt: 'x', calc: function (d, i) { return ratioOf(d.cost ? d.cost[i] : null, avgCur(d, 'inventory', i)); }, bands: [6, 3, 1.5] },
-    { key: 'arTurn', label: '应收周转率', group: 'efficiency', fmt: 'x', calc: function (d, i) { return ratioOf(d.revenue[i], avgCur(d, 'receivables', i)); }, bands: [8, 4, 2] },
-    { key: 'ccc', label: '现金转换周期', group: 'efficiency', fmt: 'day', lower: true, calc: function (d, i) {
-      const invT = ratioOf(d.cost ? d.cost[i] : null, avgCur(d, 'inventory', i));
-      const arT = ratioOf(d.revenue[i], avgCur(d, 'receivables', i));
-      const apT = ratioOf(d.cost ? d.cost[i] : null, avgCur(d, 'payables', i));
+    { key: 'taTurn', label: '总资产周转率', group: 'efficiency', fmt: 'x', calc: function (d, i, m) { return ratioOf(d.revenue[i], avgCur(d, 'totalAssets', i, m)); }, bands: [0.8, 0.5, 0.3] },
+    { key: 'invTurn', label: '存货周转率', group: 'efficiency', fmt: 'x', calc: function (d, i, m) { return ratioOf(d.cost ? d.cost[i] : null, avgCur(d, 'inventory', i, m)); }, bands: [6, 3, 1.5] },
+    { key: 'arTurn', label: '应收周转率', group: 'efficiency', fmt: 'x', calc: function (d, i, m) { return ratioOf(d.revenue[i], avgCur(d, 'receivables', i, m)); }, bands: [8, 4, 2] },
+    { key: 'ccc', label: '现金转换周期', group: 'efficiency', fmt: 'day', lower: true, calc: function (d, i, m) {
+      const invT = ratioOf(d.cost ? d.cost[i] : null, avgCur(d, 'inventory', i, m));
+      const arT = ratioOf(d.revenue[i], avgCur(d, 'receivables', i, m));
+      const apT = ratioOf(d.cost ? d.cost[i] : null, avgCur(d, 'payables', i, m));
       if (!invT || !arT || !apT) return null;
       return 365 / invT + 365 / arT - 365 / apT;
     }, bands: [60, 100, 150] },
 
     // 现金流
-    { key: 'ocfRatio', label: '经营现金流/净利润', group: 'cash', fmt: 'x', calc: function (d, i) { return ratioOf(d.ocf[i], d.netProfit[i]); }, bands: [1.1, 0.85, 0.5] },
-    { key: 'fcfMargin', label: '自由现金流/营收', group: 'cash', fmt: 'pct', calc: function (d, i) { const o = d.ocf[i], c = d.capex[i]; return (o === null || c === null) ? null : ratioOf(o - c, d.revenue[i]); }, bands: [0.10, 0.05, 0] },
-    { key: 'capexIntensity', label: '资本开支/营收', group: 'cash', fmt: 'pct', lower: true, calc: function (d, i) { return ratioOf(d.capex[i], d.revenue[i]); }, bands: [0.05, 0.10, 0.18] }
+    { key: 'ocfRatio', label: '经营现金流/净利润', group: 'cash', fmt: 'x', calc: function (d, i, m) { return ratioOf(d.ocf[i], d.netProfit[i]); }, bands: [1.1, 0.85, 0.5] },
+    { key: 'fcfMargin', label: '自由现金流/营收', group: 'cash', fmt: 'pct', calc: function (d, i, m) { const o = d.ocf[i], c = d.capex[i]; return (o === null || c === null) ? null : ratioOf(o - c, d.revenue[i]); }, bands: [0.10, 0.05, 0] },
+    { key: 'capexIntensity', label: '资本开支/营收', group: 'cash', fmt: 'pct', lower: true, calc: function (d, i, m) { return ratioOf(d.capex[i], d.revenue[i]); }, bands: [0.05, 0.10, 0.18] }
   ];
 
   const GROUP_LABEL = { profit: '盈利能力', growth: '成长能力', solvency: '偿债能力', efficiency: '营运能力', cash: '现金流质量' };
@@ -516,23 +638,26 @@ window.Fin = (function () {
   }
 
   function computeRatios(model) {
-    const d = model.data;
+    const d = Object.fromEntries(Object.keys(model.data).map(k=>[k,model.periods.map((_,i)=>valueAt(model,k,i))]));
     const n = model.periods.length;
-    const out = { periods: model.periods, series: {}, latest: {}, groups: {}, overall: null, grade: null };
+    const out = { periods: model.periods, series: {}, latest: {}, details: {}, groups: {}, overall: null, grade: null };
+    out.details.roic=model.periods.map((_,i)=>roicDetail(model,i));
+    for(const [metric,key] of Object.entries({revGrowth:"revenue",npGrowth:"netProfit",taGrowth:"totalAssets"})) out.details[metric]=model.periods.map((_,i)=>growthDetail(model,key,i));
 
     METRICS.forEach(function (mt) {
       const vals = [];
       for (let i = 0; i < n; i++) {
         let v = null;
-        try { v = mt.calc(d, i, model); } catch (e) { v = null; }
+        try { if (actualYear(model,i)) v = mt.calc(d, i, model); } catch (e) { v = null; }
         vals.push(v !== null && isFinite(v) ? v : null);
       }
       out.series[mt.key] = vals;
     });
 
-    const last = n - 1;
+    const last = baseIndex(model);
+    out.latestIndex=last;
     METRICS.forEach(function (mt) {
-      out.latest[mt.key] = { value: out.series[mt.key][last], score: scoreOf(out.series[mt.key][last], mt), label: mt.label, fmt: mt.fmt };
+      out.latest[mt.key] = { value: out.series[mt.key][last] ?? null, score: scoreOf(out.series[mt.key][last], mt), label: mt.key==="roic" && out.details.roic[last]?.coverage==="borrowingsOnly" ? "简化 ROIC（借款代理口径）" : mt.label, fmt: mt.fmt };
     });
 
     const groups = {};
@@ -564,9 +689,10 @@ window.Fin = (function () {
 
   function dupont(model, i) {
     const d = model.data;
-    if (i === undefined) i = model.periods.length - 1;
-    const np = d.netProfit[i], rev = d.revenue[i];
-    const ta = avgCur(d, 'totalAssets', i), eq = avgCur(d, 'equity', i);
+    if (i === undefined) i = baseIndex(model);
+    if (i<0 || !actualYear(model,i)) return {period:null,netMargin:null,taTurn:null,leverage:null,roe:null,check:null};
+    const np = valueAt(model,"netProfit",i), rev = valueAt(model,"revenue",i);
+    const ta = avgCur(d, 'totalAssets', i, model), eq = avgCur(d, 'equity', i, model);
     const netMargin = ratioOf(np, rev);
     const taTurn = ratioOf(rev, ta);
     const leverage = ratioOf(ta, eq);
@@ -583,34 +709,45 @@ window.Fin = (function () {
 
   /* ================= 估值 ================= */
 
-  function waccOf(model, a, marketCap) {
-    const e = marketCap || lastValid(model.data.equity) || 0;
-    const d = lastValid(model.data.interestDebt) || 0;
-    const ke = a.rf + a.beta * a.erp;
-    const kd = a.kd * (1 - (a.taxRate || 0.25));
-    const total = e + d;
-    if (!total) return { wacc: ke, ke: ke, kd: kd, we: 1, wd: 0 };
-    const we = e / total, wd = d / total;
-    return { wacc: ke * we + kd * wd, ke: ke, kd: kd, we: we, wd: wd };
+  function waccOf(model,a,marketCap,i,debt) {
+    const e=marketCap??valueAt(model,'equity',i), d=debt.value;
+    const ke=a.rf+a.beta*a.erp, kd=a.kd*(1-a.taxRate);
+    if (e===null || e<0 || d===null || e+d<=0 || (marketCap===null && !compatibleCells(model,i,['equity','interestDebt']))) return {wacc:null,ke,kd,we:null,wd:null};
+    const we=e/(e+d),wd=d/(e+d);
+    return {wacc:ke*we+kd*wd,ke,kd,we,wd};
   }
 
-  function dcf(model, assumptions) {
-    const a = Object.assign(autoAssumptions(model), assumptions || {});
-    const d = model.data;
-    const rev0 = lastValid(d.revenue) || 0;
-    if (!rev0) return { ok: false, reason: '缺少营业收入，无法做现金流折现' };
-
-    const shares = a.shares ? a.shares * 1e8 : null;
-    const price = a.price || null;
-    const marketCap = (shares && price) ? shares * price : null;
-    const wComputed = waccOf(model, a, marketCap);
-    const wacc = (a.wacc && a.wacc > 0) ? a.wacc : wComputed.wacc;
-    const w = { wacc: wacc, ke: wComputed.ke, kd: wComputed.kd, we: wComputed.we, wd: wComputed.wd };
-
-    const horizon = Math.max(1, Math.min(10, a.horizon || 5));
+  function dcf(model,overrides) {
+    const resolved=resolveAssumptions(model,overrides);
+    const a=resolved.assumptions, i=resolved.baseIndex;
+    const diagnostics=[];
+    const fail=(code,reason)=>({...resolved,ok:false,level:'unavailable',reason,diagnostics:[...diagnostics,code]});
+    const rev0=valueAt(model,'revenue',i);
+    if (i<0) return fail('BASE_PERIOD','缺少唯一的实际年度基准期');
+    if (!(rev0>0)) return fail('REVENUE','基准期营业收入缺失或非正');
+    const numeric=['horizon','growth','ebitMargin','taxRate','daRatio','capexRatio','nwcRatio','rf','erp','beta','kd','g'];
+    if (numeric.some(k=>!Number.isFinite(a[k])) || !Number.isInteger(a.horizon) ||
+      a.horizon<1 || a.horizon>10 || a.taxRate<0 || a.taxRate>1 || a.growth<=-1 ||
+      a.g<=-1 || a.daRatio<0 || a.capexRatio<0 || a.kd<0)
+      return fail('INVALID_ASSUMPTION','存在无效估值假设');
+    if (a.wacc!==null && (!Number.isFinite(a.wacc)||a.wacc<=0))
+      return fail('INVALID_WACC','手动 WACC 必须为正的有限值');
+    const shares=Number.isFinite(a.shares*1e8)&&Number.isFinite(a.shares)&&a.shares>0?a.shares*1e8:null;
+    const price=Number.isFinite(a.price)&&a.price>0?a.price:null;
+    const marketCap=shares!==null&&price!==null&&Number.isFinite(shares*price)?shares*price:null;
+    const debt=debtAt(model,i,a.useBorrowingsProxy===true);
+    const cash=valueAt(model,'cash',i);
+    if (debt.value===null) diagnostics.push('DEBT_UNKNOWN');
+    if (cash===null || cash<0) diagnostics.push('CASH_UNKNOWN');
+    if (debt.coverage==='borrowingsOnly') diagnostics.push('BORROWINGS_PROXY');
+    const wComputed=waccOf(model,a,marketCap,i,debt);
+    const w={...wComputed,wacc:a.wacc??wComputed.wacc};
+    if (w.wacc===null) return fail('WACC_UNKNOWN','资本结构不可核验，请明确填写 WACC');
+    if (!Number.isFinite(w.wacc)||w.wacc<=0||w.wacc<=a.g) return fail('WACC_BOUNDARY','WACC 必须为正且高于永续增长率');
+    const horizon=a.horizon;
     const rows = [];
     let rev = rev0, prevRev = rev0;
-    const nwcBase = nwcOf(model, model.periods.length - 1);
+    const nwcBase = nwcOf(model, i);
     for (let t = 1; t <= horizon; t++) {
       rev = rev * (1 + a.growth);
       const ebit = rev * a.ebitMargin;
@@ -624,74 +761,48 @@ window.Fin = (function () {
       prevRev = rev;
     }
 
-    const fcffN = rows[rows.length - 1].fcff;
-    const g = a.g;
-    if (w.wacc <= g) return { ok: false, reason: '折现率必须高于永续增长率（当前 WACC ' + (w.wacc * 100).toFixed(1) + '% ≤ g ' + (g * 100).toFixed(1) + '%）' };
-    const tv = fcffN * (1 + g) / (w.wacc - g);
-    const pvTv = tv / Math.pow(1 + w.wacc, horizon);
-    const pvFcff = rows.reduce(function (s, r) { return s + r.pv; }, 0);
-    const ev = pvFcff + pvTv;
-    const netDebt = (lastValid(d.interestDebt) || 0) - (lastValid(d.cash) || 0);
-    const equityValue = ev - netDebt;
-    const perShare = shares ? equityValue / shares : null;
 
-    return {
-      ok: true,
-      assumptions: a,
-      wacc: w.wacc, ke: w.ke, kd: w.kd, we: w.we, wd: w.wd,
-      horizon: horizon,
-      rows: rows,
-      tv: tv, pvTv: pvTv, pvFcff: pvFcff, ev: ev,
-      netDebt: netDebt, equityValue: equityValue,
-      perShare: perShare,
-      price: price,
-      upside: (perShare && price) ? perShare / price - 1 : null,
-      tvShare: ev ? pvTv / ev : null,
-      marketCap: marketCap,
-      nwcBase: nwcBase
-    };
+    const fcffN=rows[rows.length-1].fcff, g=a.g;
+    const tv=fcffN*(1+g)/(w.wacc-g);
+    const pvTv=tv/Math.pow(1+w.wacc,horizon);
+    const pvFcff=rows.reduce((sum,row)=>sum+row.pv,0),ev=pvFcff+pvTv;
+    if (![tv,pvTv,pvFcff,ev].every(Number.isFinite)||rows.some(row=>Object.values(row).some(v=>!Number.isFinite(v))))
+      return fail('OVERFLOW','预测数值超出有效范围');
+    const netDebt=debt.value!==null&&cash!==null&&cash>=0&&compatibleCells(model,i,['interestDebt','cash'])?debt.value-cash:null;
+    const equityValue=netDebt!==null?ev-netDebt:null;
+    const perShare=ratioOf(equityValue,shares);
+    return {...resolved,ok:true,level:perShare!==null?'perShare':equityValue!==null?'equityValue':'ev',
+      diagnostics, debtCoverage:debt.coverage??null,debtValue:debt.value,cashValue:cash,waccSource:a.wacc===null?'derived':'user',
+      wacc:w.wacc,ke:w.ke,kd:w.kd,we:w.we,wd:w.wd,horizon,rows,tv,pvTv,pvFcff,ev,netDebt,equityValue,perShare,price,
+      upside:perShare!==null&&price!==null?perShare/price-1:null,tvShare:ratioOf(pvTv,ev),marketCap,nwcBase};
   }
 
-  function sensitivity(model, assumptions) {
-    const base = dcf(model, assumptions);
+  function sensitivity(model,assumptions) {
+    const base=dcf(model,assumptions);
     if (!base.ok) return null;
-    const a = base.assumptions;
-    const wacc0 = base.wacc;
-    const g0 = a.g;
-    const waccs = [-0.01, -0.005, 0, 0.005, 0.01].map(function (x) { return wacc0 + x; });
-    const gs = [-0.01, -0.005, 0, 0.005, 0.01].map(function (x) { return g0 + x; });
-    // 未填股价/股本时无法得到每股价值，回落到股权价值，避免整张表为空
-    const metric = base.perShare !== null ? 'perShare' : 'equityValue';
-    const matrix = waccs.map(function (w) {
-      return gs.map(function (g) {
-        const r = dcf(model, Object.assign({}, a, { wacc: w, g: g }));
-        if (!r.ok) return null;
-        return metric === 'perShare' ? r.perShare : r.equityValue;
-      });
-    });
-    return { waccs: waccs, gs: gs, matrix: matrix, baseRow: 2, baseCol: 2, metric: metric };
+    const waccs=[-.01,-.005,0,.005,.01].map(x=>base.wacc+x);
+    const gs=[-.01,-.005,0,.005,.01].map(x=>base.assumptions.g+x);
+    const metric=base.level;
+    const matrix=waccs.map(w=>gs.map(g=>{
+      const r=dcf(model,{...base.assumptions,wacc:w,g});
+      return r.ok?r[metric]:null;
+    }));
+    if (!matrix.some(row=>row.some(Number.isFinite))) return null;
+    return {waccs,gs,matrix,baseRow:2,baseCol:2,metric,basePeriod:base.basePeriod};
   }
 
-  function relative(model, price, shares) {
-    const d = model.data;
-    const i = model.periods.length - 1;
-    const np = lastValid(d.netProfit);
-    const eq = lastValid(d.equity);
-    const rev = lastValid(d.revenue);
-    const ebit = lastValid(d.ebit);
-    const da = lastValid(d.depreciation) || 0;
-    const ebitda = ebit !== null ? ebit + da : null;
-    const mc = (price && shares) ? price * shares * 1e8 : null;
-    const netDebt = (lastValid(d.interestDebt) || 0) - (lastValid(d.cash) || 0);
-    const ev = mc !== null ? mc + netDebt : null;
-    return {
-      marketCap: mc,
-      pe: ratioOf(mc, np),
-      pb: ratioOf(mc, eq),
-      ps: ratioOf(mc, rev),
-      evEbitda: ratioOf(ev, ebitda),
-      ev: ev, ebitda: ebitda, np: np, eq: eq, rev: rev
-    };
+  function relative(model,price,shares,allowProxy= model.assumptions?.useBorrowingsProxy===true) {
+    const i=baseIndex(model);
+    const np=valueAt(model,'netProfit',i),eq=valueAt(model,'equity',i),rev=valueAt(model,'revenue',i);
+    const ebit=valueAt(model,'ebit',i),da=valueAt(model,'depreciation',i);
+    const ebitda=ebit!==null&&da!==null?ebit+da:null;
+    const mc=Number.isFinite(price)&&price>0&&Number.isFinite(shares)&&shares>0?price*shares*1e8:null;
+    const debt=debtAt(model,i,allowProxy),cash=valueAt(model,'cash',i);
+    const netDebt=debt.value!==null&&cash!==null&&cash>=0&&compatibleCells(model,i,['interestDebt','cash'])?debt.value-cash:null;
+    const ev=mc!==null&&netDebt!==null?mc+netDebt:null;
+    return {basePeriod:model.periods[i]??null,baseIndex:i,marketCap:mc,netDebt,
+      debtCoverage:debt.coverage??null,pe:np>0?ratioOf(mc,np):null,pb:eq>0?ratioOf(mc,eq):null,
+      ps:rev>0?ratioOf(mc,rev):null,evEbitda:ebitda>0?ratioOf(ev,ebitda):null,ev,ebitda,np,eq,rev,ebit,da};
   }
 
   /* ================= 文本分析 ================= */
@@ -728,19 +839,22 @@ window.Fin = (function () {
   function analyze(model) {
     const r = computeRatios(model);
     const n = model.periods.length;
-    const i = n - 1;
+    const i = Math.max(0,baseIndex(model));
     const d = model.data;
-    const dp = dupont(model, i);
-    const rel = relative(model, model.assumptions.price, model.assumptions.shares);
-    const dcfRes = dcf(model, model.assumptions);
-    const sens = sensitivity(model, model.assumptions);
+    const dp = dupont(model, baseIndex(model));
+    const resolved=resolveAssumptions(model).assumptions;
+    const rel = relative(model, resolved.price, resolved.shares, resolved.useBorrowingsProxy===true);
+    const dcfRes = dcf(model);
+    const sens = sensitivity(model);
     const B = window.Bench;
     const profile = profileOf(model, r);
     const cmp = B ? B.compare(model, r, model.industry || profile.primary.key) : null;
     const benchMap = {};
     if (cmp) cmp.rows.forEach(function (row) { benchMap[row.key] = row; });
-    const focus = focusAnalysis(model, r, profile, benchMap);
+    const focus = baseIndex(model)<0?[]:focusAnalysis(model, r, profile, benchMap);
     const sec = [];
+    if (baseIndex(model)<0) return {model,ratios:r,dupont:dp,relative:rel,dcf:dcfRes,sensitivity:sens,
+      profile,focus,bench:cmp,sections:[{title:'期间口径待确认',paras:['缺少唯一的实际年度报表，年度分析与估值暂不可用。原始导入数值仍可查看。']}]};
 
     const revT = trendWord(r.series, 'revGrowth');
     const npT = trendWord(r.series, 'npGrowth');
@@ -751,10 +865,10 @@ window.Fin = (function () {
     const p1 = [];
     p1.push('「' + model.name + '」' + model.periods[0] + '–' + model.periods[i] + ' 期间，营业收入由 ' +
       money(d.revenue[0]) + ' 增至 ' + money(d.revenue[i]) + '，年复合增速 ' +
-      pct(compound(d.revenue)) + '；净利润由 ' + money(d.netProfit[0]) + ' 增至 ' + money(d.netProfit[i]) +
-      '，年复合增速 ' + pct(compound(d.netProfit)) + '。');
+      cagrText(cagrOf(model,"revenue")) + '；净利润由 ' + money(d.netProfit[0]) + ' 增至 ' + money(d.netProfit[i]) +
+      '，年复合增速 ' + cagrText(cagrOf(model,"netProfit")) + '。');
     const lastG = r.series.revGrowth[i], lastN = r.series.npGrowth[i];
-    p1.push('最近一期营收同比 ' + signed(lastG) + '，净利同比 ' + signed(lastN) + '，' +
+    p1.push('最近一期营收同比 ' + (lastG===null ? r.details.revGrowth[i].reason : signed(lastG)) + '，净利同比 ' + (lastN===null ? r.details.npGrowth[i].reason : signed(lastN)) + '，' +
       (lastN !== null && lastG !== null ? (lastN > lastG ? '利润增速快于收入增速，说明规模效应或费用率优化正在释放。' : '利润增速慢于收入增速，增长的质量在下降，需要看费用端哪里在吃利润。') : '增速数据不足，建议补充至少两期数据。'));
     const gSeries = (r.series.revGrowth || []).filter(function (v) { return v !== null; });
     if (gSeries.length >= 2) {
@@ -843,8 +957,8 @@ window.Fin = (function () {
 
     /* 4. 现金流质量 */
     const p4 = [];
-    const ocfLast = lastValid(d.ocf);
-    const capexLast = lastValid(d.capex);
+    const ocfLast = valueAt(model,'ocf',i);
+    const capexLast = valueAt(model,'capex',i);
     const fcfLast = (ocfLast !== null && capexLast !== null) ? ocfLast - capexLast : null;
     const ocfN = r.series.ocfRatio[i];
     p4.push('经营现金流 ' + money(ocfLast) + '，为净利润的 ' + x(ocfN) + '；自由现金流 ' +
@@ -885,10 +999,10 @@ window.Fin = (function () {
         '，对应 PE ' + x(rel.pe) + '、PB ' + x(rel.pb) + '、PS ' + x(rel.ps) + '、EV/EBITDA ' + x(rel.evEbitda) + '。');
     }
     if (dcfRes.ok) {
-      p5.push('DCF 估值：假设未来 ' + dcfRes.horizon + ' 年营收增速 ' + pct(dcfRes.assumptions.growth) + '、EBIT 利润率 ' +
+      p5.push('DCF 基准期 '+dcfRes.basePeriod+'，'+(dcfRes.debtCoverage==='borrowingsOnly'?'采用已确认借款代理口径，':'')+(dcfRes.level==='ev'?'净债务未知，仅展示 EV。':'')+'假设未来 ' + dcfRes.horizon + ' 年营收增速 ' + pct(dcfRes.assumptions.growth) + '、EBIT 利润率 ' +
         pct(dcfRes.assumptions.ebitMargin) + '、WACC ' + pct(dcfRes.wacc) + '、永续增速 ' + pct(dcfRes.assumptions.g) +
         '，企业价值 ' + money(dcfRes.ev) + '，股权价值 ' + money(dcfRes.equityValue) +
-        (dcfRes.perShare ? '，每股价值 ' + dcfRes.perShare.toFixed(2) + ' 元' : '') + '。');
+        (dcfRes.perShare!==null ? '，每股价值 ' + dcfRes.perShare.toFixed(2) + ' 元' : '') + '。');
       if (dcfRes.upside !== null) {
         p5.push('相对现价 ' + dcfRes.price + ' 元，' + (dcfRes.upside > 0.1 ? '存在 ' + pct(dcfRes.upside) + ' 的上行空间，估值具备安全边际。'
           : dcfRes.upside < -0.1 ? '现价高出内在价值 ' + pct(-dcfRes.upside) + '，市场已计入较乐观的预期，安全边际不足。'
@@ -942,12 +1056,6 @@ window.Fin = (function () {
     if (dp.taTurn !== null && dp.taTurn < 0.5) return 'ROE 更依赖净利率而非周转，资产偏重、周转偏慢，提升空间在运营效率上。';
     if (dp.netMargin !== null && dp.netMargin > 0.15) return 'ROE 主要由高净利率支撑，属于产品力/定价权驱动的优质盈利结构。';
     return '三项驱动相对均衡，ROE 结构没有明显短板。';
-  }
-
-  function compound(series) {
-    const v = (series || []).filter(function (x) { return x !== null && x > 0; });
-    if (v.length < 2) return null;
-    return Math.pow(v[v.length - 1] / v[0], 1 / (v.length - 1)) - 1;
   }
 
   function gradeWord(g) {
@@ -1075,16 +1183,16 @@ window.Fin = (function () {
   function featureVector(model, ratios) {
     const d = model.data;
     const n = model.periods.length;
-    const i = n - 1;
+    const i = Math.max(0,baseIndex(model));
     const rv = d.revenue ? d.revenue[i] : null;
     const invT = ratios.series.invTurn[i];
     const arT = ratios.series.arTurn[i];
-    const apT = ratioOf(d.cost ? d.cost[i] : null, avgCur(d, 'payables', i));
+    const apT = ratioOf(d.cost ? d.cost[i] : null, avgCur(d, 'payables', i, model));
     const f = {
       grossMargin: ratios.series.grossMargin[i],
       netMargin: ratios.series.netMargin[i],
       roe: ratios.series.roe[i],
-      revGrowth: compound(d.revenue),
+      revGrowth: cagrOf(model,"revenue").value,
       fixedAssetRatio: ratioOf(d.fixedAssets ? d.fixedAssets[i] : null, d.totalAssets ? d.totalAssets[i] : null),
       capexIntensity: ratioOf(d.capex ? d.capex[i] : null, rv),
       rndIntensity: ratioOf(d.rnd ? d.rnd[i] : null, rv),
@@ -1099,7 +1207,7 @@ window.Fin = (function () {
       revVol: stdevOf(ratios.series.revGrowth)
     };
     Object.keys(f).forEach(function (k) {
-      if (f[k] !== null && (!isFinite(f[k]) || isNaN(f[k]))) f[k] = null;
+      if (baseIndex(model)<0 || !Number.isFinite(f[k])) f[k] = null;
     });
     return f;
   }
@@ -1218,12 +1326,7 @@ window.Fin = (function () {
     return null;
   }
 
-  function growthOf(arr, i) {
-    if (!arr || i < 1) return null;
-    const a = arr[i], b = arr[i - 1];
-    if (a === null || b === null || !b) return null;
-    return (a - b) / Math.abs(b);
-  }
+  function growthOf(model,key,i) { return growthDetail(model,key,i).value; }
 
   function ppText(v) {
     if (v === null || !isFinite(v)) return '—';
@@ -1235,7 +1338,7 @@ window.Fin = (function () {
     grossProfit: {
       label: '毛利与成本结构',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         const gm = r.series.grossMargin[i];
         const gm0 = firstValidOf(r.series.grossMargin);
         const costRate = ratioOf(d.cost ? d.cost[i] : null, d.revenue[i]);
@@ -1264,10 +1367,10 @@ window.Fin = (function () {
     selling: {
       label: '销售费用',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         if (!d.selling || d.selling[i] === null) return null;
         const si = ratioOf(d.selling[i], d.revenue[i]);
-        const g = growthOf(d.selling, i), rg = growthOf(d.revenue, i);
+        const g = growthOf(m,'selling',i), rg = growthOf(m,'revenue',i);
         const bm = b && b.sellingIntensity ? b.sellingIntensity : null;
         let status = 'ok', stText = '投放平稳';
         if (g !== null && rg !== null && g > rg + 0.12) { status = 'watch'; stText = '投放快于收入'; }
@@ -1293,10 +1396,10 @@ window.Fin = (function () {
     rnd: {
       label: '研发投入',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         if (!d.rnd || d.rnd[i] === null) return null;
         const ri = ratioOf(d.rnd[i], d.revenue[i]);
-        const g = growthOf(d.rnd, i), rg = growthOf(d.revenue, i);
+        const g = growthOf(m,'rnd',i), rg = growthOf(m,'revenue',i);
         const bm = b && b.rndIntensity ? b.rndIntensity : null;
         let status = 'ok', stText = '投入稳定';
         if (ri !== null && ri >= 0.08) { status = 'good'; stText = '高强度投入'; }
@@ -1319,10 +1422,10 @@ window.Fin = (function () {
     receivables: {
       label: '应收账款',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         if (!d.receivables || d.receivables[i] === null) return null;
         const arDays = f.arDays;
-        const g = growthOf(d.receivables, i), rg = growthOf(d.revenue, i);
+        const g = growthOf(m,'receivables',i), rg = growthOf(m,'revenue',i);
         const share = ratioOf(d.receivables[i], d.totalAssets[i]);
         const bm = b && b.arDays ? b.arDays : null;
         let status = 'good', stText = '回款正常';
@@ -1350,11 +1453,11 @@ window.Fin = (function () {
     inventory: {
       label: '存货',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         if (!d.inventory || d.inventory[i] === null) return null;
         const invDays = f.invDays;
-        const g = growthOf(d.inventory, i);
-        const costG = growthOf(d.cost, i);
+        const g = growthOf(m,'inventory',i);
+        const costG = growthOf(m,'cost',i);
         const share = ratioOf(d.inventory[i], d.totalAssets[i]);
         const bm = b && b.invDays ? b.invDays : null;
         let status = 'good', stText = '周转健康';
@@ -1383,11 +1486,11 @@ window.Fin = (function () {
     payables: {
       label: '应付账款与账期',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         if (!d.payables || d.payables[i] === null) return null;
         const apDays = f.apDays;
         const share = ratioOf(d.payables[i], d.currentLiabilities[i]);
-        const g = growthOf(d.payables, i);
+        const g = growthOf(m,'payables',i);
         const ap0 = (function () {
           const t = ratioOf(d.cost ? d.cost[0] : null, d.payables[0]);
           return t ? 365 / t : null;
@@ -1416,11 +1519,11 @@ window.Fin = (function () {
     fixedAssets: {
       label: '固定资产与产能',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         if (!d.fixedAssets || d.fixedAssets[i] === null) return null;
         const share = ratioOf(d.fixedAssets[i], d.totalAssets[i]);
-        const faTurn = ratioOf(d.revenue[i], avgCur(d, 'fixedAssets', i));
-        const g = growthOf(d.fixedAssets, i), rg = growthOf(d.revenue, i);
+        const faTurn = ratioOf(d.revenue[i], avgCur(d, 'fixedAssets', i, m));
+        const g = growthOf(m,'fixedAssets',i), rg = growthOf(m,'revenue',i);
         let status = 'ok', stText = '匹配';
         if (g !== null && rg !== null && g > rg + 0.18) { status = 'watch'; stText = '产能快于收入'; }
         if (faTurn !== null && faTurn < 1.0) { status = status === 'watch' ? 'watch' : 'ok'; }
@@ -1444,12 +1547,12 @@ window.Fin = (function () {
     capex: {
       label: '资本开支',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         if (!d.capex || d.capex[i] === null) return null;
         const ci = ratioOf(d.capex[i], d.revenue[i]);
         const da = d.depreciation ? d.depreciation[i] : null;
         const ratioDA = (da && da > 0) ? d.capex[i] / da : null;
-        const g = growthOf(d.capex, i);
+        const g = growthOf(m,'capex',i);
         let status = 'info', stText = '扩张期';
         if (ratioDA !== null) {
           if (ratioDA < 0.8) { status = 'watch'; stText = '投入不足'; }
@@ -1475,7 +1578,7 @@ window.Fin = (function () {
     cash: {
       label: '货币资金',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         if (!d.cash || d.cash[i] === null) return null;
         const shortDebt = d.shortDebt ? d.shortDebt[i] : null;
         const cover = (shortDebt && shortDebt > 0) ? d.cash[i] / shortDebt : null;
@@ -1503,7 +1606,7 @@ window.Fin = (function () {
     interestDebt: {
       label: '有息负债',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         const debt = d.interestDebt ? d.interestDebt[i] : null;
         if (debt === null || !d.equity || d.equity[i] === null) return null;
         const de = ratioOf(debt, d.equity[i]);
@@ -1532,11 +1635,11 @@ window.Fin = (function () {
     ocf: {
       label: '经营现金流',
       build: function (m, r, f, b) {
-        const d = m.data, i = m.periods.length - 1;
+        const d = m.data, i = Math.max(0,baseIndex(m));
         if (!d.ocf || d.ocf[i] === null) return null;
         const ocfN = r.series.ocfRatio[i];
         const fcf = (d.capex && d.capex[i] !== null) ? d.ocf[i] - d.capex[i] : null;
-        const g = growthOf(d.ocf, i), ng = growthOf(d.netProfit, i);
+        const g = growthOf(m,'ocf',i), ng = growthOf(m,'netProfit',i);
         const bm = b && b.ocfToNp ? b.ocfToNp : null;
         let status = 'ok', stText = '现金正常';
         if (ocfN !== null && ocfN < 0.5) { status = 'risk'; stText = '纸面利润'; }
@@ -1574,7 +1677,7 @@ window.Fin = (function () {
     const d = model.data;
     if (!d.payables || !d.cost) return [];
     return d.payables.map(function (_, i) {
-      const t = ratioOf(d.cost[i], avgCur(d, 'payables', i));
+      const t = actualYear(model,i)?ratioOf(d.cost[i], avgCur(d, 'payables', i, model)):null;
       return t ? 365 / t : null;
     });
   }
@@ -1637,7 +1740,7 @@ window.Fin = (function () {
         headline: d.headline,
         headlineLabel: d.headlineLabel,
         extras: d.extras,
-        series: series.slice(-6)
+        series: series.map((v,i)=>actualYear(model,i)?v:null).slice(-6)
       });
     });
 
@@ -1685,7 +1788,7 @@ window.Fin = (function () {
   function sampleModel() {
     const r = parseTable('星海智造（示例）', sampleMatrix(), {
       unit: '万元',
-      assumptions: { price: 16.8, shares: 8.2 },
+      assumptions: { price: 16.8, shares: 8.2, useBorrowingsProxy:true },
       source: { kind: 'sample', label: '内置示例（虚构数据）', detail: '非真实公司，仅用于演示功能与界面' }
     });
     return r.model;
@@ -1870,7 +1973,7 @@ window.Fin = (function () {
     sensitivity: sensitivity,
     relative: relative,
     analyze: analyze,
-    autoAssumptions: autoAssumptions,
+    autoAssumptions, resolveAssumptions, baseIndex, cagrOf, cagrText, growthDetail, roicDetail, valueAt, priorIndex,
     profileOf: profileOf,
     featureVector: featureVector,
     focusAnalysis: focusAnalysis,
