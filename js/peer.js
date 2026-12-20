@@ -22,7 +22,11 @@ window.Peer = (function () {
   var INFO_FIELDS = [
     { key: 'name', label: '公司名称', required: true, aliases: ['公司名称', '公司', '企业名称', '企业', '单位名称', 'company name', 'company'] },
     { key: 'code', label: '代码', aliases: ['股票代码', '证券代码', '代码', 'code'] },
-    { key: 'tag', label: '定位', aliases: ['定位', '类型', '标签', 'tag'] }
+    { key: 'tag', label: '定位', aliases: ['定位', '类型', '标签', 'tag'] },
+    { key: 'period', label: '报告期', aliases: ['年份','年度','报告期','期间','period','year'] },
+    { key: 'scope', label: '报表口径', aliases: ['报表口径','合并口径','scope'] },
+    { key: 'currency', label: '币种', aliases: ['币种','货币','currency'] },
+    { key: 'source', label: '来源', aliases: ['来源','source'] }
   ];
 
   var KEYS = METRIC_FIELDS.map(function (f) { return f.key; });
@@ -34,7 +38,6 @@ window.Peer = (function () {
     { re: /营业收入|营业总收入|收入金额|营收(?!增速|增长率|增长)/, reason: '金额类列不参与比率对比（对比用比率指标）' },
     { re: /净利润(?!率)|净利金额/, reason: '净利润金额不参与比率对比（对比用净利率）' },
     { re: /总资产(?!周转)|净资产(?!收益率|回报率)|负债合计|所有者权益|股东权益(?!回报)/, reason: '资产负债表金额列不参与比率对比' },
-    { re: /年份|年度$|报告期|^期间|period|^year/, reason: '期间列不参与对比（对比取最近一期）' },
     { re: /^备注|^说明|^note/, reason: '备注列不参与对比' }
   ];
 
@@ -53,10 +56,11 @@ window.Peer = (function () {
 
   /* ================= 数值解析 ================= */
 
-  function parseValue(type, raw) {
+  function parseValue(type, raw, percentageHeader) {
     if (raw === null || raw === undefined) return { ok: false, empty: true };
     var s = String(raw).trim();
     if (!s || /^(—|--|-|–|n\/a|na|null|无|不适用)$/i.test(s)) return { ok: false, empty: true };
+    var explicitPct = /[%％]/.test(s);
     var neg = false;
     if (/^[（(].*[）)]$/.test(s)) { neg = true; s = s.slice(1, -1); }
     s = s.replace(/[\s,，]/g, '').replace(/[%％xX次倍]/g, '');
@@ -65,7 +69,7 @@ window.Peer = (function () {
     var v = parseFloat(s);
     if (!isFinite(v)) return { ok: false, empty: false, raw: raw };
     if (neg) v = -v;
-    if (type === 'pct' && Math.abs(v) > 1.5) v = v / 100;   // 25.3 ↔ 0.253 双口径
+    if (type === 'pct' && (explicitPct || percentageHeader || Math.abs(v) > 1.5)) v = v / 100;   // 25.3 ↔ 0.253 双口径
     return { ok: true, value: v };
   }
 
@@ -179,7 +183,6 @@ window.Peer = (function () {
     }
 
     var peers = [];
-    var seenInBatch = {};
 
     rows.forEach(function (cells, ri) {
       var line = baseLine + 1 + ri;
@@ -196,7 +199,7 @@ window.Peer = (function () {
       var values = {}, hasAny = false, warn;
       METRIC_FIELDS.forEach(function (f) {
         var raw = map[f.key] !== undefined ? cells[map[f.key]] : undefined;
-        var r = parseValue(f.type, raw);
+        var r = parseValue(f.type, raw, /[%％]/.test(header[map[f.key]] || ""));
         if (r.empty) { values[f.key] = null; return; }
         if (!r.ok) {
           warnings.push({ line: line, name: name, reason: f.label + '「' + String(raw).trim() + '」不是有效数字，已按缺失处理' });
@@ -223,15 +226,17 @@ window.Peer = (function () {
         values: values
       };
 
+      ['period','scope','currency','source'].forEach(k => { peer[k] = String(cells[map[k]] ?? '').trim(); });
+      if (!peer.period && opts.defaultPeriod) peer.period=String(opts.defaultPeriod).trim();
+      if (!peer.period || !peer.scope || !peer.currency) warnings.push({line,name,reason:'报告期、口径或币种缺失，仅展示数据，不参与排名'});
       // 批内重复：同名或同代码
-      var key = normName(peer.name) + '|' + (peer.code || '');
-      if (key !== '|' && seenInBatch[key] !== undefined) {
-        duplicates.push({ name: peer.name, code: peer.code, where: '本批第 ' + seenInBatch[key].line + ' 行', action: opts.dup === 'skip' ? '跳过' : '覆盖' });
+      var previous=peers.findIndex(p=>sameCompany(p,peer));
+      if (previous>=0) {
+        duplicates.push({ name: peer.name, code: peer.code, where: '本批重复公司', action: opts.dup === 'skip' ? '跳过' : '覆盖' });
         if (opts.dup === 'skip') { warnings.push({ line: line, name: name, reason: '与前面行重复，已按「跳过」处理' }); return; }
-        peers[seenInBatch[key].idx] = peer;   // 覆盖前一行
+        peers[previous] = peer;   // 覆盖前一行
         return;
       }
-      seenInBatch[key] = { line: line, idx: peers.length };
       peers.push(peer);
     });
 
@@ -321,7 +326,8 @@ window.Peer = (function () {
         hasAny = true;
       });
       if (!hasAny) { errors.push({ line: line, reason: '第 ' + line + ' 行「' + name + '」没有任何指标数值', snippet: '' }); return; }
-      peers.push({ name: name, code: String(r.code || '').trim(), tag: String(r.tag || '').trim() || '导入', values: values });
+      peers.push({ name: name, code: String(r.code || '').trim(), tag: String(r.tag || '').trim() || '导入', values: values,
+        ...Object.fromEntries(['period','scope','currency','source'].map(k=>[k,String(r[k]??'').trim()])) });
     });
     // 重名检查
     var seen = {};
@@ -358,123 +364,71 @@ window.Peer = (function () {
    *                    mine:{value,rank,total,rankText,gapText,medianText,verdict},coverage}],
    *            summary:[...] }
    */
-  function analyze(peers, mine) {
-    var list = (Array.isArray(peers) ? peers : []).filter(function (p) { return p && p.name && p.values; });
-    var metrics = [], summary = [];
-
-    METRIC_FIELDS.forEach(function (f) {
-      var rows = [];
-      list.forEach(function (p) {
-        var v = p.values[f.key];
-        if (v !== null && v !== undefined && isFinite(v)) rows.push({ name: p.name, tag: p.tag || '导入', value: v, isCompany: false });
-      });
-      var mineV = mine ? mine[f.key] : null;
-      var hasMine = mineV !== null && mineV !== undefined && isFinite(mineV);
-      if (hasMine) rows.push({ name: '本公司', tag: '本公司', value: mineV, isCompany: true });
-
-      var sorted = rows.slice().sort(function (a, b) {
-        return f.dir === 'lower' ? a.value - b.value : b.value - a.value;
-      });
-      var pool = rows.map(function (r) { return r.value; });
-      var median = medianOf(pool);
-      var mean = pool.length ? pool.reduce(function (a, b) { return a + b; }, 0) / pool.length : null;
-
-      var rank = null, total = sorted.length;
-      if (hasMine) {
-        // 并列同名次：只统计「严格优于本公司」的数量（同值视为并列）
-        var better = sorted.filter(function (r) {
-          if (r.isCompany) return false;
-          return f.dir === 'lower' ? r.value < mineV : r.value > mineV;
-        }).length;
-        rank = better + 1;
-      }
-      // 与中位数的差常带浮点噪声（如 -1e-17），先归零，避免页面显示成「-0.0%」
-      var gapRaw = hasMine && median !== null ? mineV - median : null;
-      var gap = gapRaw !== null && Math.abs(gapRaw) < 1e-12 ? 0 : gapRaw;
-      var gapPctRaw = hasMine && median ? mineV / median - 1 : null;
-      var gapPct = gapPctRaw !== null && Math.abs(gapPctRaw) < 1e-12 ? 0 : gapPctRaw;
-
-      metrics.push({
-        key: f.key, label: f.label, type: f.type, fmt: f.type, dir: f.dir,
-        rows: sorted,
-        median: median, mean: mean,
-        best: sorted.length ? sorted[0] : null,
-        worst: sorted.length ? sorted[sorted.length - 1] : null,
-        count: rows.length,
-        mine: {
-          value: hasMine ? mineV : null,
-          rank: rank, total: hasMine ? total : null,
-          rankText: hasMine && rank ? '第 ' + rank + ' / ' + total : '—',
-          medianText: fmtVal(f, median),
-          gap: gap,
-          gapText: hasMine && gap !== null ? (gap >= 0 ? '+' : '') + fmtVal(f, gap) : '—',
-          gapPct: gapPct,
-          gapPctText: gapPct !== null ? (gapPct >= 0 ? '+' : '') + (gapPct * 100).toFixed(0) + '%' : '—',
-          verdict: !hasMine ? { key: 'na', text: '本公司缺数据' }
-            : total < 2 ? { key: 'na', text: '同业样本不足' }
-            : rank / total <= 0.34 ? { key: 'good', text: '同业领先' }
-            : rank / total <= 0.67 ? { key: 'ok', text: '同业居中' }
-            : { key: 'bad', text: '同业落后' }
-        },
-        coverage: list.length ? rows.filter(function (r) { return !r.isCompany; }).length / list.length : 0
-      });
+  const MIN_PEERS = 3;
+  const normalizedScope = s => /^(合并|合并报表|consolidated)$/i.test(s||'') ? 'consolidated' :
+    /^(母公司|母公司报表|parent|separate)$/i.test(s||'') ? 'parent' : null;
+  const normalizedCurrency = s => ({人民币:'CNY',元:'CNY',RMB:'CNY',美元:'USD',港币:'HKD',港元:'HKD'})[s] ||
+    (/^[A-Z]{3}$/.test(String(s||'').toUpperCase()) ? String(s).toUpperCase() : null);
+  const sameCompany = (a,b) => (a.code && b.code && String(a.code).trim()===String(b.code).trim()) ||
+    (normName(a.name) && normName(a.name)===normName(b.name));
+  function analyze(peers, mine, context) {
+    const list = (Array.isArray(peers) ? peers : []).filter(p=>p && p.name && p.values);
+    const ctx = context || {};
+    const scope = normalizedScope(ctx.scope), currency = normalizedCurrency(ctx.currency);
+    const ready = ctx.type==='FY' && ctx.status==='actual' && Number.isInteger(ctx.fiscalYear) && scope && currency;
+    const accepted = [];
+    const companies = list.map((p,index)=>{
+      const period = window.Fin?.periodInfo(String(p.period??'').replace(/\s+/g,'').replace(/年报$/,'年')) || {};
+      let reason = !ready ? '本公司期间、口径或币种待核验' :
+        period.type!=='FY' || period.status!=='actual' || period.fiscalYear!==ctx.fiscalYear ||
+        (period.endDate && ctx.endDate && period.endDate!==ctx.endDate) ? '实际年度不可比' :
+        normalizedScope(p.scope)!==scope || normalizedCurrency(p.currency)!==currency ? '口径或币种不可比' :
+        sameCompany(p,ctx) ? '重复本公司' : accepted.some(x=>sameCompany(x,p)) ? '重复样本' : '';
+      if (!reason) accepted.push(p);
+      return {...p, id:'peer-'+index, reason, eligible:!reason, isCompany:false};
     });
-
-    // 差异分析结论
-    var usable = metrics.filter(function (m) { return m.mine.rank !== null && m.count >= 2; });
-    summary.push('已导入同业 ' + list.length + ' 家；与本公司可横向对比的指标 ' +
-      metrics.filter(function (m) { return m.count >= 1; }).length + ' 项。');
-
-    var strong = usable.filter(function (m) {
-      var pos = m.mine.rank / m.mine.total;
-      return m.dir !== 'neutral' && pos <= 0.34;
-    }).sort(function (a, b) { return a.mine.rank / a.mine.total - b.mine.rank / b.mine.total; });
-    var weak = usable.filter(function (m) {
-      var pos = m.mine.rank / m.mine.total;
-      return m.dir !== 'neutral' && pos > 0.67;
-    }).sort(function (a, b) { return b.mine.rank / b.mine.total - a.mine.rank / a.mine.total; });
-
-    var detail = function (m) {
-      return m.label + '（' + fmtVal(m, m.mine.value) + '，同业中位 ' + m.mine.medianText + '，第 ' + m.mine.rank + '/' + m.mine.total + '）';
-    };
-    if (strong.length) summary.push('同业领先的指标：' + strong.slice(0, 3).map(detail).join('；') + '。');
-    if (weak.length) summary.push('同业落后的指标：' + weak.slice(0, 3).map(detail).join('；') + '，是相对同业最直接的改善方向。');
-    if (!strong.length && !weak.length && usable.length) {
-      summary.push('各项指标都落在同业中段，没有明显的长短项。');
-    }
-
-    var byGap = usable.slice().filter(function (m) { return m.mine.gapPct !== null; })
-      .sort(function (a, b) { return Math.abs(b.mine.gapPct) - Math.abs(a.mine.gapPct); });
-    if (byGap.length && byGap[0].mine.gapPct !== null && Math.abs(byGap[0].mine.gapPct) > 0.15) {
-      var g = byGap[0];
-      summary.push('与同业中位差异最大的是' + g.label + '：' + fmtVal(g, g.mine.value) +
-        '，' + (g.mine.gapPct >= 0 ? '高于' : '低于') + '中位 ' + g.mine.gapPctText +
-        (g.dir === 'lower' ? (g.mine.gapPct <= 0 ? '（方向有利）' : '（方向不利）') : (g.mine.gapPct >= 0 ? '（方向有利）' : '（方向不利）')) + '。');
-    }
-
-    var thin = metrics.filter(function (m) { return m.count >= 1 && m.coverage < 0.6; });
-    if (thin.length) summary.push('注意：' + thin.map(function (m) { return m.label + '（' + Math.round(m.coverage * 100) + '%）'; }).join('、') + ' 的同业覆盖偏低，排名仅供参考。');
-    var noMine = metrics.filter(function (m) { return m.mine.value === null; });
-    if (noMine.length) summary.push('本公司缺少 ' + noMine.map(function (m) { return m.label; }).join('、') + ' 数据，未参与相应排名。');
-    if (list.length < 3) summary.push('同业只有 ' + list.length + ' 家，横向对比的统计意义有限，建议补充到 3 家以上。');
-
-    return { metrics: metrics, summary: summary, peerCount: list.length };
+    companies.push({id:'mine',name:'本公司',tag:'本公司',values:mine||{},isCompany:true,eligible:!!ready,reason:ready?'':'口径待核验'});
+    const metrics = METRIC_FIELDS.map(f=>{
+      const rows = companies.map(p=>({...p,value:Number.isFinite(p.values[f.key])?p.values[f.key]:null}));
+      const mineV = rows[rows.length-1].value;
+      const pool = rows.filter(r=>!r.isCompany && r.eligible && r.value!==null);
+      const applicable = ready && pool.length>=MIN_PEERS && mineV!==null && f.dir!=='neutral';
+      const relation = v => Math.abs(v-mineV)<1e-12 ? 0 : f.dir==='lower' ? mineV-v : v-mineV;
+      const rank=applicable?pool.filter(r=>relation(r.value)>0).length+1:null;
+      const median=applicable?medianOf(pool.map(r=>r.value)):null;
+      const mean=applicable?pool.reduce((a,r)=>a+r.value,0)/pool.length:null;
+      const sorted=applicable?pool.concat(rows[rows.length-1]).sort((a,b)=>f.dir==='lower'?a.value-b.value:b.value-a.value):[];
+      const gap=median!==null?(Math.abs(mineV-median)<1e-12?0:mineV-median):null;
+      const gapPct=median?gap/median:null;
+      const reason = mineV===null?'本公司未披露':!ready?'本公司口径不可比':pool.length<MIN_PEERS?'可比样本不足（至少3家）':f.dir==='neutral'?'仅参考':'';
+      const verdict=reason?{key:'na',text:reason}:gap===0?{key:'na',text:'等于同业中位'}:
+        relation(median)<0?{key:'good',text:'方向优于同业中位'}:{key:'bad',text:'方向弱于同业中位'};
+      return {key:f.key,label:f.label,type:f.type,fmt:f.type,dir:f.dir,rows,median,mean,
+        best:sorted[0]||null,worst:sorted[sorted.length-1]||null,count:pool.length+(applicable?1:0),
+        comparableCount:pool.length,coverage:list.length?pool.length/list.length:0,
+        mine:{value:mineV,rank,total:applicable?pool.length+1:null,rankText:rank===null?'—':'第 '+rank+' / '+(pool.length+1),
+          medianText:fmtVal(f,median),gap,gapText:gap===null?'—':(gap>=0?'+':'')+fmtVal(f,gap),gapPct,
+          gapPctText:gapPct===null?'—':(gapPct>=0?'+':'')+(gapPct*100).toFixed(0)+'%',verdict,reason}};
+    });
+    const usable=metrics.filter(m=>m.mine.rank!==null);
+    const summary=['用户导入样本 '+list.length+' 家；同年度、同报表口径、同币种的去重样本 '+accepted.length+' 家。每项指标至少3家有效可比同业才排名；同业中位不包含本公司。',
+      '可排名指标 '+usable.length+' 项。'+(ready?'':'本公司报表口径待核验，暂不排名。')];
+    const excluded=companies.filter(p=>!p.isCompany&&!p.eligible);
+    if(excluded.length) summary.push('未纳入排名：'+excluded.map(p=>p.name+'（'+p.reason+'）').join('、')+'。');
+    return {metrics,summary,peerCount:list.length,companies,source:'用户导入同业样本'};
   }
 
   /* ================= 导出辅助 ================= */
 
   /** 横向对比表（用于导出/预览）：行=指标，列=公司 */
   function comparisonTable(analyzed) {
-    var companies = [];
-    (analyzed.metrics[0] ? analyzed.metrics[0].rows : []).forEach(function (r) { companies.push(r.name); });
-    var head = ['指标'].concat(companies);
-    var body = analyzed.metrics.map(function (m) {
-      return [m.label].concat(m.rows.map(function (r) {
-        var v = r.value;
-        return v === null || v === undefined ? null : +(v.toFixed(6));
-      }));
-    });
-    return { head: head, body: body };
+    const companies = analyzed.companies || [];
+    const head = ['指标'].concat(companies.map(p=>p.name));
+    const body = analyzed.metrics.map(m=>[m.label].concat(companies.map(p=>{
+      const v=m.rows.find(r=>r.id===p.id)?.value;
+      return Number.isFinite(v)?v:null;
+    })));
+    return {head,body};
   }
 
   return {

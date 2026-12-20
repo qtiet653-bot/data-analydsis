@@ -543,6 +543,37 @@ window.Fin = (function () {
   }
 
   // 先合并场景设置，之后只为缺失项求值。旧备份里已有的假设继续作为显式值。
+  const ASSUMPTION_LABELS={horizon:'预测年数',growth:'营收增速',ebitMargin:'EBIT 利润率',taxRate:'预测税率',daRatio:'折旧摊销/营收',
+    capexRatio:'资本开支/营收',nwcRatio:'营运资本/营收',rf:'无风险利率',erp:'股权风险溢价',beta:'贝塔',kd:'税前债务成本',
+    g:'永续增长率',price:'股价（元）',shares:'股本（亿股）',wacc:'手动 WACC',useBorrowingsProxy:'确认借款代理'};
+  function assumptionInput(key, raw, type) {
+    if (String(raw??'').trim()==='') return {ok:true,value:null};
+    const n=Number(raw), value=type==='pct'?n/100:n;
+    let reason='';
+    if(!Number.isFinite(value)) reason='请输入有限数值';
+    else if(key==='horizon'&&(!Number.isInteger(value)||value<1||value>10)) reason='预测年数须为 1–10 的整数';
+    else if(key==='taxRate'&&(value<0||value>1)) reason='税率须在 0–100% 内';
+    else if(['growth','g'].includes(key)&&value<=-1) reason='增速须大于 −100%';
+    else if(['daRatio','capexRatio','kd','price','shares'].includes(key)&&value<0) reason='不得为负数';
+    else if(key==='wacc'&&value<=0) reason='手动 WACC 必须大于 0；留空为自动计算';
+    return reason?{ok:false,reason}:{ok:true,value};
+  }
+  function assumptionRows(resolved) {
+    return Object.entries(resolved.assumptions||{}).map(([k,v])=>[
+      ASSUMPTION_LABELS[k]||k, typeof v==='boolean'?(v?'是':'否'):Number.isFinite(v)?v:null,
+      {user:'用户输入',derived:'历史推导',default:'默认设置'}[resolved.assumptionMeta?.[k]?.kind]||'未知',
+      resolved.assumptionMeta?.[k]?.basePeriod??null,
+      v===null?'未填写 / 自动':(['price','shares'].includes(k)&&v===0?'零值，不计算市值或每股估值':'')
+    ]);
+  }
+  function valuationRows(dc) {
+    return [['基准实际年度',dc.basePeriod],['输出级别',dc.level],['状态',dc.ok?'可用':'不可用'],
+      ['缺失或限制',[dc.reason,...(dc.diagnostics||[]).map(code=>({DEBT_UNKNOWN:'有息负债未披露或代理未确认',CASH_UNKNOWN:'货币资金缺失或无效',BORROWINGS_PROXY:'仅借款代理口径'}[code]||code)),dc.ok&&dc.equityValue===null?'净债务不可核验，股权及每股价值不可计算':null,dc.ok&&dc.equityValue!==null&&dc.perShare===null?'未提供有效股本，每股价值不可计算':null,dc.ok&&dc.upside===null?'缺少可比较每股价值或正股价':null].filter(Boolean).join('；')],['WACC',dc.wacc??null],
+      ['WACC 来源',dc.waccSource==='user'?'手动':dc.waccSource==='derived'?'资本结构推导':null],
+      ['债务覆盖',dc.debtCoverage??null],['EV',dc.ev??null],['股权价值',dc.equityValue??null],['每股价值',dc.perShare??null],
+      ['净债务',dc.netDebt??null],['现价空间',dc.upside??null]];
+  }
+
   function resolveAssumptions(model,overrides={}) {
     overrides=overrides||{};
     const base=baseIndex(model), revenue=valueAt(model,'revenue',base);
@@ -946,8 +977,8 @@ window.Fin = (function () {
     p3.push('资产负债率 ' + pct(r.series.debtRatio[i]) + '，流动比率 ' + x(r.series.currentRatio[i]) + '，速动比率 ' + x(r.series.quickRatio[i]) + '。');
     const dr = r.series.debtRatio[i];
     if (dr !== null) {
-      p3.push(dr < 0.4 ? '杠杆水平保守，财务弹性充足，在下行周期里有加杠杆的空间。'
-        : dr < 0.6 ? '杠杆处于合理区间，偿债压力可控。'
+      p3.push(dr < 0.4 ? '资产负债率处于评分规则的较低区间；偿债能力仍需结合现金流、债务期限和融资成本判断。'
+        : dr < 0.6 ? '资产负债率处于评分规则的中间区间；不单凭比率判断偿债压力。'
           : dr < 0.7 ? '杠杆偏高，利息负担开始影响利润弹性，需要关注再融资环境。'
             : '杠杆显著偏高，一旦经营现金流波动，偿债风险会快速上升。');
     }
@@ -1620,7 +1651,7 @@ window.Fin = (function () {
           (cover !== null ? '，利息保障 ' + x(cover) : '') + '。' +
           (de !== null && de > 1.2 ? '负债相对权益偏重，利率上行或经营波动会直接压缩利润。'
             : de !== null && de > 0.7 ? '杠杆中等偏高，尚有空间，但新增负债的边际成本要纳入测算。'
-              : '有息负债很轻，财务风险低，也为逆周期扩张留了空间。');
+              : '仅反映有息负债相对权益的比例；不能据此推断财务风险或扩张空间。');
         return {
           status: status, statusText: stText, note: note,
           headline: x(de), headlineLabel: '有息负债/权益',
@@ -1834,11 +1865,11 @@ window.Fin = (function () {
     const periods = (model && model.periods) || [];
     const n = periods.length;
     const d = (model && model.data) || {};
-    const last = Math.max(0, n - 1);
+    const last = baseIndex(model);
     const hasRawMap = !!(model && model.rawMap && typeof model.rawMap === 'object');
 
     function has(k, t) {
-      return !!(d[k] && d[k][t] !== null && d[k][t] !== undefined && isFinite(d[k][t]));
+      return valueAt(model,k,t)!==null;
     }
     function isRaw(k, t) {
       if (model.cellMeta?.[k]?.[t]?.kind === 'unknown') return null;
@@ -1973,7 +2004,7 @@ window.Fin = (function () {
     sensitivity: sensitivity,
     relative: relative,
     analyze: analyze,
-    autoAssumptions, resolveAssumptions, baseIndex, cagrOf, cagrText, growthDetail, roicDetail, valueAt, priorIndex,
+    autoAssumptions, resolveAssumptions, assumptionInput, assumptionRows, valuationRows, baseIndex, cagrOf, cagrText, growthDetail, roicDetail, valueAt, priorIndex,
     profileOf: profileOf,
     featureVector: featureVector,
     focusAnalysis: focusAnalysis,

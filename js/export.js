@@ -14,7 +14,7 @@ window.Export = (function () {
     if (v === null || v === undefined) return '';
     if (typeof v === 'number') {
       if (!isFinite(v)) return '';
-      return String(+(+v).toFixed(6));
+      return String(v);
     }
     var s = String(v);
     if (/[",\r\n]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
@@ -143,7 +143,7 @@ window.Export = (function () {
   }
 
   /** 多次调用 chartCSV 合成一条 CSV */
-  function chartsCSV(filename, items) {
+  function chartsCSV(filename, items, valuationStatus) {
     var list = [];
     (items || []).forEach(function (it) {
       if (!it || !it.spec) return;
@@ -151,6 +151,7 @@ window.Export = (function () {
       if (!tb) return;
       list.push({ title: it.title, columns: tb.columns, rows: tb.rows });
     });
+    if (valuationStatus) list.push({title:'估值状态',columns:['项目','取值'],rows:valuationStatus});
     if (!list.length) return false;
     return blocks(filename, list);
   }
