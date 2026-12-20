@@ -1,5 +1,5 @@
 # 统一换行符处理：文本按 LF 存储，Windows 批处理检出为 CRLF，避免跨平台协作时整文件 diff
-* text=auto
+* text=auto eol=lf
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.sh text eol=lf
