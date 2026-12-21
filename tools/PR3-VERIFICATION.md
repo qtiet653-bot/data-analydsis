@@ -39,3 +39,9 @@ node tools/publish-check.js --local
 可选自动化：在本地安装 Playwright（`npm install --no-save playwright`），已有 Chrome/Edge 时将环境变量 `INSIGHT_CHROME` 设置为完整可执行文件路径，或通过 `npx playwright install chromium` 安装测试浏览器。运行 `node tools/pr3-browser-check.cjs`（使用隔离浏览器上下文，不读写日常浏览器）。本次运行环境缺少 Chromium 实体，脚本在启动浏览器前停止；未把这一项标为通过。
 
 不应在 Windows 验收完成前合并或部署。
+
+### 2026-12-22 Windows 回归反馈与复跑
+
+用户在 `D:\data-analydsis` 的 PR 3 分支实机复跑，PR 3 边界测试 9/9 通过（356ms）。真实浏览器脚本在原第 49 行历史页面比较处失败：再次切回财务比率页时尚未异步绘制雷达图，临时少了五维 SVG 文本。代码核对确认 `flushCharts()` 在下一帧或 120ms 兜底时执行绘制。
+
+本次仅修正 `tools/pr3-browser-check.cjs`；两次历史快照均等待实际雷达 SVG、五维标签和五个数据点就绪，并在一次 DOM 读取中取完整页文本，保持严格相等断言与 CSV、Markdown、估值、备份断言，不固定休眠或删减断言。尚待 Windows 实机完整复跑；本次反馈不能代替最终通过记录。

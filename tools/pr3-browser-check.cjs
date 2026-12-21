@@ -32,8 +32,22 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises');
    const wait=page.waitForEvent('download');await root.locator('.ei-label').filter({hasText:name}).click();
    const d=await wait;return fs.readFile(await d.path(),'utf8');
   };
-  await tab('财务比率');
-  const historical=await root.locator('.fin-tab-body').innerText();
+  // flushCharts() 在下一帧渲染 SVG（120ms 定时器兜底）。等待实际图表就绪，
+  // 而非固定 sleep；在同一次 DOM 读取中确认五维标签与取数，保留全页严格比较。
+  const historicalSnapshot=async()=>{
+   await tab('财务比率');
+   const snapshot=await page.waitForFunction(expected=>{
+    const body=document.querySelector('#pr3-regression .fin-tab-body');
+    const svg=body?.querySelector('.radar-flex .chart-box svg.chart-svg');
+    if(!svg)return false;
+    const labels=Array.from(svg.querySelectorAll('text'),node=>node.textContent.trim());
+    if(labels.length!==expected.length||!expected.every(label=>labels.includes(label)))return false;
+    if(svg.querySelectorAll('circle').length!==expected.length)return false;
+    return {text:body.innerText,labels};
+   },['盈利能力','成长能力','偿债能力','营运能力','现金流质量'],{polling:50,timeout:10000});
+   try{return await snapshot.jsonValue();}finally{await snapshot.dispose();}
+  };
+  const historical=await historicalSnapshot();
   const before=await download('全部数据（CSV）');
   const doc=await download('计算过程说明书（Markdown）');
   await tab('估值');
@@ -46,7 +60,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises');
   await setTax('101');assert.equal(await page.evaluate(()=>FinUI.current().assumptions.taxRate),.25);
   assert.match(await tax().evaluate(e=>e.validationMessage),/税率/);
   await setTax('');assert.equal(await page.evaluate(()=>Fin.resolveAssumptions(FinUI.current()).assumptions.taxRate),.2);
-  await tab('财务比率');assert.equal(await root.locator('.fin-tab-body').innerText(),historical);
+  assert.deepEqual(await historicalSnapshot(),historical,'财务比率页历史文字和雷达图五维标签必须保持一致');
   const after=await download('全部数据（CSV）'),afterDoc=await download('计算过程说明书（Markdown）');
   assert.equal(after.split('## 估值状态')[0],before.split('## 估值状态')[0]);
   assert.equal(afterDoc.split('## 二、财务比率')[1].split('## 五、DCF')[0],doc.split('## 二、财务比率')[1].split('## 五、DCF')[0]);
