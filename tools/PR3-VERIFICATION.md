@@ -12,7 +12,7 @@
 | PR 3 新增边界与 UI 事件测试 | — | 9/9 |
 | 本地静态发布检查 | — | 4/4 |
 | 原有三份非敏感合成 PDF 测试（PDF.js、说明书及备份往返） | — | PASS |
-| Windows 本地真实浏览器回归 | — | 待验收 |
+| Windows 本地真实浏览器回归 | — | 3/3 PASS（用户实机验证，补丁 07b0128） |
 
 F07：资产负债率 10% 对经验中位 50%，lower 规则计 1/1 项占优，等值计持平；neutral 不参与综合判定。经验区间与真实样本分离，导入后经验基准参数、来源标签不变。
 
@@ -36,12 +36,28 @@ node tools/publish-check.js --local
 4. 导入同业数据，含年度/合并或母公司口径/币种/来源。少于 3 家可比样本不排名；至少 3 家有效同业后验证方向、并列、样本中位和 CSV 列对齐。不要把内置原型作为真实样本。
 5. 备份后在隔离测试浏览器还原，核对科目值、期间、来源、历史序列、同业元数据及估值设定。
 
-可选自动化：在本地安装 Playwright（`npm install --no-save playwright`），已有 Chrome/Edge 时将环境变量 `INSIGHT_CHROME` 设置为完整可执行文件路径，或通过 `npx playwright install chromium` 安装测试浏览器。运行 `node tools/pr3-browser-check.cjs`（使用隔离浏览器上下文，不读写日常浏览器）。本次运行环境缺少 Chromium 实体，脚本在启动浏览器前停止；未把这一项标为通过。
+可选自动化：在本地安装 Playwright（`npm install --no-save playwright`），已有 Chrome/Edge 时将环境变量 `INSIGHT_CHROME` 设置为完整可执行文件路径，或通过 `npx playwright install chromium` 安装测试浏览器。运行 `node tools/pr3-browser-check.cjs`（使用隔离浏览器上下文，不读写日常浏览器）。最初执行环境缺少 Chromium 实体，无法完成真实浏览器测试；随后由用户在 Windows 本地完成实机验证，见文末记录。
 
-不应在 Windows 验收完成前合并或部署。
+Windows 验收通过后可准备第一阶段集成审查；合并与部署另行决定。
 
 ### 2026-12-22 Windows 回归反馈与复跑
 
 用户在 `D:\data-analydsis` 的 PR 3 分支实机复跑，PR 3 边界测试 9/9 通过（356ms）。真实浏览器脚本在原第 49 行历史页面比较处失败：再次切回财务比率页时尚未异步绘制雷达图，临时少了五维 SVG 文本。代码核对确认 `flushCharts()` 在下一帧或 120ms 兜底时执行绘制。
 
-本次仅修正 `tools/pr3-browser-check.cjs`；两次历史快照均等待实际雷达 SVG、五维标签和五个数据点就绪，并在一次 DOM 读取中取完整页文本，保持严格相等断言与 CSV、Markdown、估值、备份断言，不固定休眠或删减断言。尚待 Windows 实机完整复跑；本次反馈不能代替最终通过记录。
+本次仅修正 `tools/pr3-browser-check.cjs`；两次历史快照均等待实际雷达 SVG、五维标签和五个数据点就绪，并在一次 DOM 读取中取完整页文本，保持严格相等断言与 CSV、Markdown、估值、备份断言，不固定休眠或删减断言。修复提交为 `07b01282e6da4566239d4beed76e23df43e01e5b`，随后由用户完成以下实机复跑。
+
+### Windows 实机最终验收（2026-12-22，用户提供的测试结果）
+
+- 仓库：`D:\data-analydsis`，分支 `phase1/pr3-presentation-and-benchmarks`，被测提交 `07b01282e6da4566239d4beed76e23df43e01e5b`。
+- `git pull --ff-only`：Already up to date.；用户明确确认直接执行未修改的仓库原版 `tools/pr3-browser-check.cjs`。
+- Playwright 独立 Chromium：161.0.8219.4；测试在临时目录进行，结束后临时服务自动关闭，工作区保持干净。
+
+| 轮次 | 结果 | 退出码 | 耗时 (ms) |
+|---|---|---:|---:|
+| 1 | PASS | 0 | 2109 |
+| 2 | PASS | 0 | 2361 |
+| 3 | PASS | 0 | 2430 |
+
+三轮均输出：`PASS：本地真实浏览器、历史页及 CSV/Markdown、零值/自动/非法输入、备份还原`。平均耗时 2300 ms。
+
+**验收结论**：此前的页面异步渲染竞态在上述三次 Windows 独立 Chromium 回归中未复现。结合原始基线 15/15、PR 1–3 边界测试 36/36、PDF 合并检查和本地静态检查 4/4，第一阶段约定验收门槛全部满足。Windows 结果来自用户提供的本地实机测试报告，不是本执行环境独立复跑的结果；记录更新只涉及本文档，不修改被测业务代码或测试脚本。尚未合并至 main 或部署。
