@@ -41,7 +41,7 @@ node tools/publish-check.js --local
 
 四组共 20 年度行，未舍入值均符合参照误差阈值。
 
-## Windows 浏览器验收（待实际执行）
+## Windows 浏览器验收（已通过）
 
 启动本地服务（一个 PowerShell 窗口）。
 
@@ -53,13 +53,20 @@ node server.js
 
 ```powershell
 $env:NODE_PATH = Join-Path $env:TEMP 'pw-pr3\node_modules'
+$env:INSIGHT_CHROME = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 node tools/pr4-browser-check.cjs
 node tools/pr3-browser-check.cjs
 ```
 
 如先前使用了系统浏览器，设置 INSIGHT_CHROME 为实际 Chrome 或 Edge 可执行文件路径。如 Playwright 独立安装已删除，重新按 PR3 的验收文档安装。新验收脚本使用隔离浏览器上下文，验证实际页面加载、四组估值、摘要、历史不变、JSON 回放与页面错误。
 
-当前开发环境 Chromium 启动器指向缺失的二进制文件，不能完成真实浏览器回归。浏览器状态保持待验收。
+2026-12-22 用户在 Windows PowerShell 5.1 中对提交 23829a125d13582d58cde77ec3b09c2acfa75608 完成真实浏览器验收。Playwright 默认浏览器缺失，改用已安装的系统 Chrome，在隔离浏览器上下文中运行两份原验收脚本。用户提供的终端截图显示：
+
+- PR4 浏览器脚本 PASS（实际页面加载、四组情景共 20 行、摘要、历史隔离与 JSON 回放）。
+- PR3 浏览器脚本 PASS（历史页、CSV/Markdown、零值/自动/非法输入与备份还原）。
+- 分支与 origin/phase2/pr4-snapshot-and-replay 一致，工作区干净。
+
+本地开发容器的 Chromium 二进制仍缺失，以上为用户 Windows 实测记录。此验收后的提交只更新说明文档，业务代码及脚本保持已验收版本。
 
 ## 范围与回退
 
