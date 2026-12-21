@@ -367,41 +367,22 @@ window.Bench = (function () {
 
   /* ================= 数值计算 ================= */
 
-  function ratio(a, b) { return (a === null || a === undefined || b === null || b === undefined || !b) ? null : a / b; }
+  function ratio(a, b) { return Number.isFinite(a) && Number.isFinite(b) && b !== 0 && Number.isFinite(a / b) ? a / b : null; }
 
-  function avgAt(arr, i) {
-    if (!arr || arr[i] === null || arr[i] === undefined) return null;
-    if (i > 0 && arr[i - 1] !== null && arr[i - 1] !== undefined) return (arr[i] + arr[i - 1]) / 2;
-    return arr[i];
-  }
-
-  /** 计算用于行业对比的指标值（最近一期） */
+  /** 与历史分析使用相同的实际年度和指标结果。 */
   function values(model, ratios) {
-    const d = model.data;
-    const n = model.periods.length;
-    const i = n - 1;
-    const rv = d.revenue ? d.revenue[i] : null;
-    const invT = ratio(d.cost ? d.cost[i] : null, avgAt(d.inventory, i));
-    const arT = ratio(rv, avgAt(d.receivables, i));
-    const np = d.netProfit ? d.netProfit[i] : null;
-    const ocf = d.ocf ? d.ocf[i] : null;
-    const out = {
-      grossMargin: ratios.series.grossMargin[i],
-      netMargin: ratios.series.netMargin[i],
-      roe: ratios.series.roe[i],
-      revGrowth: ratios.series.revGrowth[i],
-      taTurn: ratios.series.taTurn[i],
-      invDays: invT ? 365 / invT : null,
-      arDays: arT ? 365 / arT : null,
-      debtRatio: ratios.series.debtRatio[i],
-      rndIntensity: d.rnd ? ratio(d.rnd[i], rv) : null,
-      sellingIntensity: d.selling ? ratio(d.selling[i], rv) : null,
-      capexIntensity: d.capex ? ratio(d.capex[i], rv) : null,
-      ocfToNp: ratio(ocf, np),
-      currentRatio: ratios.series.currentRatio[i]
+    const F = window.Fin, i = ratios.latestIndex ?? F.baseIndex(model);
+    const at = key => F.valueAt(model, key, i);
+    const metric = key => ratios.series[key]?.[i] ?? null;
+    const days = key => ratio(365, metric(key));
+    const rv = at('revenue');
+    return {
+      grossMargin: metric('grossMargin'), netMargin: metric('netMargin'), roe: metric('roe'),
+      revGrowth: metric('revGrowth'), taTurn: metric('taTurn'), invDays: days('invTurn'), arDays: days('arTurn'),
+      debtRatio: metric('debtRatio'), rndIntensity: ratio(at('rnd'), rv),
+      sellingIntensity: ratio(at('selling'), rv), capexIntensity: metric('capexIntensity'),
+      ocfToNp: metric('ocfRatio'), currentRatio: metric('currentRatio')
     };
-    Object.keys(out).forEach(function (k) { if (out[k] !== null && !isFinite(out[k])) out[k] = null; });
-    return out;
   }
 
   // 标准正态分布（Abramowitz-Stegun 近似）
@@ -423,7 +404,8 @@ window.Bench = (function () {
     const x = sign * v;
     const p25 = sign * band[0], med = sign * band[1], p75 = sign * band[2];
     const iqr = Math.abs(p75 - p25);
-    if (iqr < 1e-9) return x >= med ? 60 : 40;
+    if (Math.abs(x-med) < 1e-12) return 50;
+    if (iqr < 1e-9) return x > med ? 60 : 40;
     const sigma = iqr / 1.349;
     const p = normCdf((x - med) / sigma) * 100;
     return Math.max(1, Math.min(99, p));
@@ -432,10 +414,10 @@ window.Bench = (function () {
   function verdictOf(p, dir) {
     if (p === null) return { key: 'na', text: '—' };
     if (dir === 'neutral') return { key: 'na', text: '参考' };
-    if (p >= 75) return { key: 'good', text: '优于行业' };
+    if (p >= 75) return { key: 'good', text: '经验基准偏优' };
     if (p >= 55) return { key: 'ok', text: '中上' };
     if (p >= 30) return { key: 'soft', text: '中下' };
-    return { key: 'bad', text: '落后行业' };
+    return { key: 'bad', text: '经验基准偏弱' };
   }
 
   /* ================= 格式化 ================= */
@@ -479,7 +461,9 @@ window.Bench = (function () {
       if (v === null || v === undefined || !isFinite(v)) return;
       const p = percentile(v, band, def.dir);
       const vd = verdictOf(p, def.dir);
-      const gap = v - band[1];
+      const gap = Math.abs(v-band[1]) < 1e-12 ? 0 : v-band[1];
+      const relation = def.dir === 'neutral' ? 'reference' : gap === 0 ? 'tie' :
+        ((def.dir === 'lower' ? gap < 0 : gap > 0) ? 'better' : 'worse');
       rows.push({
         key: def.key,
         label: def.label,
@@ -495,14 +479,15 @@ window.Bench = (function () {
         valueText: fmt(v, def.fmt),
         medianText: fmt(band[1], def.fmt),
         verdict: vd.key,
-        verdictText: vd.text
+        verdictText: relation === 'tie' ? '等于中位' : vd.text,
+        medianRelation: relation, medianRelationText: {reference:'仅参考',tie:'等于中位',better:'优于中位',worse:'低于方向基准'}[relation]
       });
     });
 
     // 综合分位（仅方向明确的指标）
     const judged = rows.filter(function (r) { return r.dir !== 'neutral' && r.percentile !== null; });
     const avgP = judged.length ? judged.reduce(function (a, r) { return a + r.percentile; }, 0) / judged.length : null;
-    const better = rows.filter(function (r) { return r.dir !== 'neutral' && r.value > r.median; }).length;
+    const better = rows.filter(function (r) { return r.medianRelation === 'better'; }).length;
     const judgedAll = rows.filter(function (r) { return r.dir !== 'neutral'; }).length;
 
     // 自定义可比公司优先（用户导入的真实数据），否则用内置定位原型
@@ -514,7 +499,7 @@ window.Bench = (function () {
     let peers;
     if (useCustom) {
       peers = custom.map(function (x) {
-        const o = { name: x.name, code: x.code || '', tag: x.tag || '导入', values: {}, isCompany: false, examples: [] };
+        const o = { ...x, code: x.code || '', tag: x.tag || '导入', values: {}, isCompany: false, examples: [] };
         PEER_KEYS.forEach(function (k) {
           const v = x.values[k];
           o.values[k] = (v === null || v === undefined || !isFinite(v)) ? null : v;
@@ -531,9 +516,14 @@ window.Bench = (function () {
         return o;
       });
     }
+    const idx = ratios.latestIndex ?? window.Fin.baseIndex(model);
+    const period = model.periods[idx];
+    const p = model.periodMeta?.[idx] || window.Fin.periodInfo(period);
+    const peerContext = {name:model.name, code:model.sourceCode || model.code || '', period, scope:p.scope, currency:p.currency,
+      fiscalYear:p.fiscalYear, type:p.type, status:p.status, endDate:p.endDate};
     peers.push({
       name: model.name,
-      code: '',
+      ...peerContext,
       tag: '本公司',
       isCompany: true,
       examples: [],
@@ -554,12 +544,16 @@ window.Bench = (function () {
       peerKeys: PEER_KEYS,
       companies: ind.companies || [],
       peerSource: useCustom ? 'custom' : 'builtin',
+      benchmarkSource: 'builtin-experience', benchmarkLabel: '内置经验基准（非真实同业排名）',
+      peerLabel: useCustom ? '用户导入同业样本' : '内置定位原型（非真实财报）', peerContext,
+      tieCount: rows.filter(r=>r.medianRelation==='tie').length,
+      worseCount: rows.filter(r=>r.medianRelation==='worse').length,
       peerCount: peers.length - 1,
       values: mine,
       overall: avgP,
       betterCount: better,
       judgedCount: judgedAll,
-      rankWord: avgP === null ? '—' : avgP >= 70 ? '行业上游' : avgP >= 55 ? '行业中上游' : avgP >= 45 ? '行业中游' : avgP >= 30 ? '行业中下游' : '行业下游'
+      rankWord: avgP === null ? '—' : avgP >= 70 ? '经验基准上段' : avgP >= 55 ? '经验基准中上段' : avgP >= 45 ? '经验基准中段' : avgP >= 30 ? '经验基准中下段' : '经验基准下段'
     };
   }
 
@@ -568,24 +562,24 @@ window.Bench = (function () {
     if (!cmp || !cmp.rows.length) return ['暂无可用于行业对比的指标。'];
     const ps = [];
     ps.push('以「' + cmp.name + '」为参照系：' + cmp.judgedCount + ' 项可比指标中，' + cmp.betterCount +
-      ' 项优于行业中位，综合分位 ' + (cmp.overall === null ? '—' : cmp.overall.toFixed(0)) + '，整体处于' + cmp.rankWord + '。');
+      ' 项优于经验中位，' + cmp.tieCount + ' 项等于中位，估计分位 ' + (cmp.overall === null ? '—' : cmp.overall.toFixed(0)) + '，整体处于' + cmp.rankWord + '。');
 
     const sorted = cmp.rows.slice().filter(function (r) { return r.percentile !== null && r.dir !== 'neutral'; })
       .sort(function (a, b) { return b.percentile - a.percentile; });
     const detail = function (r) {
-      return r.label + '（' + r.valueText + '，行业中位 ' + r.medianText + '，第 ' + r.percentile.toFixed(0) + ' 百分位）';
+      return r.label + '（' + r.valueText + '，经验中位 ' + r.medianText + '，估计分位 ' + r.percentile.toFixed(0) + '）';
     };
     if (sorted.length) {
       const top = sorted.filter(function (r) { return r.percentile >= 60; }).slice(0, 2);
       const weak = sorted.slice().reverse().filter(function (r) { return r.percentile < 40; }).slice(0, 2);
       if (top.length) ps.push('相对优势在' + top.map(detail).join('、') + '。');
       if (weak.length) {
-        ps.push('相对短板是' + weak.map(detail).join('、') + '，这是改善空间最直接的方向。');
+        ps.push('相对短板是' + weak.map(detail).join('、') + '；仅表示指标方向上的差异，不代表风险或因果判断。');
       }
-      if (!top.length && !weak.length) ps.push('各项指标都落在行业中段，没有明显的长短项。');
+      if (!top.length && !weak.length) ps.push('各项指标都落在经验基准中段，没有明显的长短项。');
     }
     if (cmp.peerSource === 'custom' && cmp.peerCount) {
-      ps.push('本次对比使用的是你导入的 ' + cmp.peerCount + ' 家可比公司数据，分位仍按行业区间换算。');
+      ps.push('同业样本区另行显示你导入的 ' + cmp.peerCount + ' 家公司数据；经验分位不使用这些样本。');
     } else if (cmp.companies && cmp.companies.length) {
       ps.push('对标对象取自' + cmp.name + '的代表性上市公司（' +
         cmp.companies.slice(0, 4).map(function (c) { return c.name; }).join('、') +
@@ -595,7 +589,7 @@ window.Bench = (function () {
     if (cmp.judgedCount < 5) {
       ps.push('可比指标只有 ' + cmp.judgedCount + ' 项，分位结论的参考价值有限；补齐资产负债表与现金流量表科目后会更可靠。');
     }
-    ps.push('说明：行业区间为内置经验基准，用于判断相对位置；如需精确对标，建议用可比公司实际财报替换。');
+    ps.push('说明：行业区间为内置经验基准，用于判断相对位置；真实可比公司财报另行计算样本排名；不替换经验区间。');
     return ps;
   }
 

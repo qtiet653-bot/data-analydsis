@@ -9,7 +9,7 @@
  *     按 x 槽位归属到列；仅保留合并口径列；
  *  6. 每行：强金额（千分位/小数/≥5位）+ 对齐的弱数字/负号/空值符号 → 各列取值；
  *     附注列（「附注」表头下方）剔除；其余拼成科目名（y 降序阅读序）；
- *  7. 期次反转升序，交 Fin.parseTable。
+ *  7. 保留各表表头，交 Fin.parseReports 按财年排序并合并。
  */
 window.ImpPdf = (function () {
   'use strict';
@@ -141,10 +141,11 @@ window.ImpPdf = (function () {
     let neg = false;
     if (/^[（(]/.test(t) && /[）)]$/.test(t)) { neg = true; t = t.slice(1, -1); }
     if (/^[-+－]/.test(t)) { neg = !neg; t = t.slice(1); }
+    const percent = /%$/.test(t);
     t = t.replace(/,/g, '').replace(/%$/, '');
     const v = parseFloat(t);
     if (!isFinite(v)) return null;
-    return neg ? -v : v;
+    return (neg ? -v : v) / (percent ? 100 : 1);
   }
 
   /* ---------- 标题 / 停止行 ---------- */
@@ -300,7 +301,6 @@ window.ImpPdf = (function () {
     const statements = [];
     const debug = { titles: [], skipped: [] };
     let company = null;
-    let lastKnownYear = null;
 
     for (let ti = 0; ti < titles.length; ti++) {
       const start = titles[ti];
@@ -330,16 +330,23 @@ window.ImpPdf = (function () {
         if (stopHere >= 0) break;
       }
 
-      // 公司名
-      if (!company) {
-        for (let i = 0; i < region.length; i++) {
-          const m = norm(region[i].row.text).match(/编制单位[:：](.+?)(?:$|币种|金额)/);
-          if (m) { company = m[1].replace(/d{4}年.*$/, '').replace(/[（(].*$/, '').trim(); break; }
+      // 同一文件中的不同编制单位也不能合成一个公司。
+      for (let i = 0; i < Math.min(region.length, 12); i++) {
+        const m = norm(region[i].row.text).match(/编制单位[:：](.+?)(?:$|币种|金额单位)/);
+        if (!m) continue;
+        const issuer = m[1].replace(/\d{4}年.*$/, '').replace(/单位[:：].*$/, '').trim();
+        if (company && issuer && company !== issuer) {
+          await doc.destroy();
+          throw new Error('文件中包含多个编制单位，不能混合导入');
         }
+        if (issuer) company = issuer;
+        break;
       }
 
-      const beforeRows = pages[start.page].rows.slice(Math.max(0, start.row - 4), start.row);
-      const unit = unitOf(beforeRows.concat(region.slice(0, 12).map(function (r) { return r.row; }))) || globalUnit || '元';
+      // 同页前一张表的列头与单位不可参与本表识别。
+      const previous = titles[ti - 1];
+      const beforeRows = previous && previous.page === start.page ? []
+        : pages[start.page].rows.slice(Math.max(0, start.row - 4), start.row);
 
       // 收集强金额 → 列
       const strong = [];
@@ -364,44 +371,22 @@ window.ImpPdf = (function () {
       }
       if (dataStart < 0) dataStart = Math.min(region.length, 6);
       const headerRows = region.slice(1, dataStart).map(function (r) { return r.row; });
-      const beforeTitle = pages[start.page].rows.slice(Math.max(0, start.row - 4), start.row);
+      const headerScan = headerRows.concat(beforeRows);
+      const unit = unitOf(headerScan) || globalUnit || '元';
+      const headerText = headerScan.map(r=>r.text).join(' ') + ' ' + region[0].row.text;
+      const interim = interimOf(headerText) || /半年|中期报告|季度/.test(headerText);
 
-      // 中期报告识别
-      const headerText = beforeTitle.concat(headerRows).map(function (r) { return r.text; }).join(' ') + ' ' + region[0].row.text;
-      const headerScan = beforeTitle.concat(headerRows);
-      const interim = interimOf(headerText);
-
-      // 表头年份 → 列
-      const yearTokens = [];
-      headerScan.forEach(function (row) {
-        row.cells.forEach(function (c) {
-          const t = halfWidth(norm(c.s));
-          const m = t.match(/^(19|20)\d{2}(?:年(?:\d{1,2}月)?(?:\d{1,2}日)?)?(?:度)?$/);
-          if (m) yearTokens.push({ year: t.slice(0, 4), cx: (c.x + c.r) / 2 });
-        });
-      });
+      // 年份按本表列位置识别。单独的日期行只为“本期/上期”等明确表头提供基准年。
       const colYear = new Array(cols.length).fill(null);
-      const tokenDbg = [];
-      yearTokens.forEach(function (tok) {
-        const i = colIndexBySlot(cols, tok.cx);
-        tokenDbg.push(tok.year + "@" + tok.cx.toFixed(0) + "->c" + i);
-        if (colYear[i] === null) colYear[i] = tok.year;
-      });
-      // 兜底：完全没有任何年份 token 时，按列左序 + 标题页日期年推断（期末=当年、期初=前一年）
-      const hasAnyYear = yearTokens.length > 0;
-      if (colYear.some(function (y) { return y === null; }) && !hasAnyYear) {
-        const dateYears = [];
-        beforeTitle.concat(headerRows).forEach(function (row) {
-          const m = norm(row.text).match(/(?:19|20)\d{2}年/);
-          if (m) dateYears.push(m[0].slice(0, 4));
+      headerRows.forEach(function (row) {
+        const tokens = row.cells.filter(c=>/^(?:19|20)\d{2}(?:年(?:\d{1,2}月)?(?:\d{1,2}日)?度?|[-/]\d{1,2}[-/]\d{1,2}|[AE]|H1|Q[1-4])?$/.test(halfWidth(norm(c.s))));
+        if (tokens.length === 1 && cols.length > 1 && row.cells.length === 1) return;
+        tokens.forEach(function (c) {
+          const t = halfWidth(norm(c.s));
+          const i = colIndexBySlot(cols, (c.x + c.r) / 2);
+          if (colYear[i] === null) colYear[i] = t.replace(/年度?$/, '');
         });
-        if (dateYears.length) {
-          const y0 = dateYears[0];
-          colYear[0] = y0;
-          if (cols.length === 2 && colYear[1] === null) colYear[1] = String(parseInt(y0, 10) - 1);
-        }
-      }
-
+      });
       // 「期末/期初」类表头没有年份：用日期行年份 + 关键词推断（先判上年类，防「上年年末余额」命中「年末」）
       if (colYear.some(function (y) { return y === null; })) {
         const kwYear = {};
@@ -414,21 +399,14 @@ window.ImpPdf = (function () {
             if (m) { const i2 = colIndexByNearest(cols, (c.x + c.r) / 2); if (kwYear[i2] === undefined) kwYear[i2] = 'cur'; }
           });
         });
-        const known = colYear.filter(function (y) { return y; });
-        const knownYears = known.map(function (y) { return parseInt(y, 10); });
-        // 本语句没有任何年份线索时，用前面成功语句的年份级联（万科把日期行写进页眉会被高频过滤）
-        const baseY = knownYears.length ? Math.max.apply(null, knownYears)
-          : (lastKnownYear && kwYear && Object.keys(kwYear).length ? lastKnownYear : null);
+        const years = headerText.match(/(?:19|20)\d{2}(?=年|[-/]\d)/g) || [];
+        const baseY = years.length ? Math.max(...years.map(Number)) : null;
         if (baseY) {
           colYear.forEach(function (y, i2) {
             if (y !== null) return;
             if (kwYear[i2] === 'prev') colYear[i2] = String(baseY - 1);
             else if (kwYear[i2] === 'cur') colYear[i2] = String(baseY);
           });
-        }
-        // 两列表且完全无头信息：末列=期初
-        if (cols.length === 2 && colYear[0] === null && colYear[1] === null && baseY) {
-          colYear[0] = String(baseY); colYear[1] = String(baseY - 1);
         }
       }
 
@@ -445,20 +423,11 @@ window.ImpPdf = (function () {
       });
       let keep = cols.map(function (_, i) { return i; });
       const hasConsol = colQual.some(function (q) { return q === '合并' || q === '本集团'; });
-      const hasParent = colQual.some(function (q) { return q === '公司' || q === '母公司' || q === '本行'; });
+      const hasParent = colQual.some(function (q) { return q === '公司' || q === '母公司' || q === '本行' || q === '本公司'; });
       if (hasConsol && hasParent) {
         keep = keep.filter(function (i) { return colQual[i] === '合并' || colQual[i] === '本集团'; });
       }
-      // 期次去重（保留最左）
-      const seenYear = {};
-      keep = keep.filter(function (i) {
-        const y = colYear[i];
-        if (!y || seenYear[y]) return false;
-        seenYear[y] = 1;
-        return true;
-      });
-      if (!keep.length) { debug.skipped.push(start.title.text + '@p' + (start.page + 1) + ':无可用期次[dataStart=' + dataStart + ',headerRows=' + headerRows.length + ',yearTokens=' + yearTokens.length + ',cols=' + cols.length + ']'); continue; }
-
+      // 年份不明的金额列保留为未知期间，重复年度由选值器核验。
       // 附注列区域（「附注」表头下方）
       let noteZone = null;
       headerRows.forEach(function (row) {   // 只在表头行找「附注」列（beforeTitle 里的「财务附注中报表的单位为：千元」不是列头）
@@ -467,6 +436,8 @@ window.ImpPdf = (function () {
         });
       });
 
+      if (noteZone) keep = keep.filter(i=>cols[i].r < noteZone[0] || cols[i].r > noteZone[1]);
+      if (!keep.length) continue;
       const periods = keep.map(function (i) { return colYear[i] || ('期间' + (i + 1)); });
       const scale = unitScale(unit);
 
@@ -480,7 +451,7 @@ window.ImpPdf = (function () {
       function rowLabel(row) {
         return row.cells.filter(function (c) { return !isNumericCell(halfWidth(norm(c.s))) || YEAR_RE.test(halfWidth(norm(c.s))); })
           .sort(function (a, b) { return b.y - a.y || a.x - b.x; })
-          .map(function (c) { return c.s; }).join('').replace(/s|　/g, '');
+          .map(function (c) { return c.s; }).join('').replace(/\s|　/g, '');
       }
       for (let i = 1; i < region.length; i++) {
         const cur = region[i].row, prev = region[i - 1].row;
@@ -517,10 +488,10 @@ window.ImpPdf = (function () {
             if (Math.abs(cols[near].r - c.r) <= 3) {
               const ki = keep.indexOf(near);
               if (ki >= 0) {
-                let v = parseAmt((neg < 0 ? '-' : '') + t);
-                if (v !== null && vals[ki] === null) vals[ki] = scale * v;
-                continue;
+                const v = parseAmt((neg < 0 ? '-' : '') + t);
+                if (v !== null && vals[ki] === null) vals[ki] = /[%％]/.test(t) ? v : scale * v;
               }
+              continue; // 被排除的母公司金额也不能拼进合并科目名称
             }
           }
           if (DASH_RE.test(t) && Math.abs(cols[colIndexByNearest(cols, c.r)].r - c.r) <= 3) continue; // 空值符号
@@ -532,10 +503,11 @@ window.ImpPdf = (function () {
           .map(function (c) { return c.s; }).join('').replace(/\s|\u3000/g, '');
         if (!label) continue;
         if (vals.every(function (v) { return v === null; })) continue;   // 无数值的行（小节头/续行残片）直接丢弃
+        if (/每股收益|EPS/.test(label)) vals.forEach((v,k)=>{ if (v !== null) vals[k] /= scale; });
         matrix.push([label].concat(vals.map(function (v) { return v === null ? '' : v; })));
       }
 
-      // 期次反转升序
+      // 保留原预览列序，实际期间顺序由 Fin.parseReports 统一处理
       matrix.forEach(function (row) {
         const head = row[0];
         const vals = row.slice(1).reverse();
@@ -545,10 +517,11 @@ window.ImpPdf = (function () {
       });
       periods.reverse();
 
-      const yearsNow = periods.map(function (p) { return parseInt(p, 10) || 0; }).filter(function (y) { return y > 1900; });
-      if (yearsNow.length) lastKnownYear = lastKnownYear ? Math.max(lastKnownYear, Math.max.apply(null, yearsNow)) : Math.max.apply(null, yearsNow);
-
+      const money = norm(headerText).match(/币种[:：]?(人民币|美元|港币|港元|欧元|[A-Z]{3})/);
+      const currency = money ? ({人民币:'CNY',美元:'USD',港币:'HKD',港元:'HKD',欧元:'EUR'}[money[1]] || money[1])
+        : /人民币/.test(headerText) ? 'CNY' : null;
       statements.push({
+        currency, scope:hasConsol ? 'consolidated' : hasParent ? 'parent' : null,
         title: start.title.text, page: start.page + 1, unit: unit,
         interim: interim, periods: periods.slice(), matrix: matrix, rows: matrix.length - 1
       });
@@ -600,85 +573,45 @@ window.ImpPdf = (function () {
 
   function buildModel(parsedList, nameOverride) {
     if (!window.Fin) throw new Error('财务引擎未加载');
-    const models = [];
-    parsedList.forEach(function (res) {
-      const p = res.picked || res;
-      if (!p.balance) return;
-      const matrix = [].concat(p.balance.matrix, p.income ? p.income.matrix : [], p.cashflow ? p.cashflow.matrix : []);
-      // 数值已按报表单位折算为元；同时记录每张表的原单位与是否含中期，供页面标注口径
-      const stmtUnits = [p.balance && p.balance.unit, p.income && p.income.unit, p.cashflow && p.cashflow.unit]
-        .filter(function (u, idx, arr) { return u && arr.indexOf(u) === idx; });
-      const interim = [p.balance, p.income, p.cashflow].some(function (x) { return x && x.interim; });
-      const r = Fin.parseTable(res.company || '公司', matrix, {
-        unit: '元',
-        source: {
-          kind: 'pdf', label: '年报 PDF 解析',
-          detail: 'PDF 报表单位：' + (stmtUnits.join(' / ') || '元') + '，已折算为元' + (interim ? '；含中期数据' : '')
-        }
-      });
-      models.push(r);
-    });
-    if (!models.length) throw new Error('没有可用的报表矩阵');
-
-    if (models.length === 1) {
-      const m = models[0].model;
-      if (nameOverride) m.name = nameOverride;
-      return { model: m, warnings: models[0].warnings, merged: false };
+    if (!parsedList.length) throw new Error('没有可用的报表');
+    const company = String(parsedList[0].company || '').trim();
+    if (parsedList.length > 1 && (!company || parsedList.some(r => String(r.company || '').trim() !== company))) {
+      throw new Error('编制单位不明或公司不同，请分别导入');
     }
-
-    models.sort(function (a, b) {
-      const ya = Math.max.apply(null, a.model.periods.map(function (p) { return parseInt(p, 10) || 0; }));
-      const yb = Math.max.apply(null, b.model.periods.map(function (p) { return parseInt(p, 10) || 0; }));
-      return ya - yb;
-    });
-
-    const periods = [], seen = {};
-    models.forEach(function (r) {
-      r.model.periods.forEach(function (per) { if (!seen[per]) { seen[per] = 1; periods.push(per); } });
-    });
-    periods.sort();
-
-    const data = {};
-    const rawMap = {};       // 与 data 同形：true = 该期该科目直接取自原表
-    const warnings = [];
-    const unmatched = [];
-    const srcUnits = [];
-    models.forEach(function (r) {
-      warnings.push.apply(warnings, r.warnings);
-      (r.model.unmatched || []).forEach(function (u) { if (unmatched.indexOf(u) < 0) unmatched.push(u); });
-      (r.model.source && r.model.source.detail ? [r.model.source.detail] : []).forEach(function (x) { if (srcUnits.indexOf(x) < 0) srcUnits.push(x); });
-      r.model.periods.forEach(function (per, i) {
-        const pi = periods.indexOf(per);
-        Object.keys(r.model.data).forEach(function (k) {
-          const v = r.model.data[k][i];
-          if (v !== null && v !== undefined) {
-            (data[k] = data[k] || new Array(periods.length).fill(null))[pi] = v;
-            if (r.model.rawMap && r.model.rawMap[k] && r.model.rawMap[k][i]) {
-              (rawMap[k] = rawMap[k] || new Array(periods.length).fill(false))[pi] = true;
-            }
-          }
-        });
+    const units = new Set(), ids = new Set();
+    const reports = parsedList.map(function (res) {
+      const picked = res.picked || res;
+      const parts = [];
+      ['balance','income','cashflow'].forEach(function (statement) {
+        const s = picked[statement];
+        if (!s || !s.matrix || s.matrix.length < 2) return;
+        if (s.unit) units.add(s.unit);
+        const scope = s.scope || (/合并及/.test(s.title) ? 'unknown'
+          : /合并|本集团/.test(s.title) ? 'consolidated'
+          : /母公司|^公司|本行/.test(s.title) ? 'parent' : res.scope || 'unknown');
+        // extract 已完成一次单位折算。各表保留各自的列头、原单位和页码。
+        parts.push({statement, scope, currency:s.currency || res.currency || 'unknown',
+          unit:'元', originalUnit:s.unit || 'unknown', page:s.page,
+          interim:s.interim ?? res.interim, matrix:s.matrix});
       });
+      if (!parts.length) throw new Error('没有可用的报表');
+      const base = String(res.sourceId || res.id || res.fileName || 'pdf');
+      let sourceId = base, n = 1;
+      while (ids.has(sourceId)) sourceId = base + '#' + (++n);
+      ids.add(sourceId);
+      return {sourceId, parts, fileName:res.fileName, reportYear:res.reportYear, reportDate:res.reportDate};
     });
-
-    const model = {
-      id: 'fin_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      type: 'financial',
-      name: nameOverride || models[0].model.name,
-      createdAt: Date.now(),
-      unit: '元',
-      periods: periods,
-      data: data,
-      rawMap: rawMap,
-      unmatched: unmatched.slice(0, 30),
-      source: {
-        kind: 'pdf', label: '年报 PDF 解析（' + models.length + ' 份合并）',
-        detail: srcUnits.length ? srcUnits.join('；') : 'PDF 报表数值已折算为元'
-      },
-      assumptions: null
-    };
-    model.assumptions = Fin.autoAssumptions(model);
-    return { model: model, warnings: warnings, merged: true, sources: models.length };
+    const parts = reports.flatMap(r=>r.parts);
+    for (const key of ['scope','currency']) {
+      if (new Set(parts.map(p=>p[key]).filter(s=>s !== 'unknown')).size > 1) {
+        throw new Error('报表范围或币种不一致，请分开导入，不能混算');
+      }
+    }
+    const source = {kind:'pdf', label:'年报 PDF 解析（' + reports.length + ' 份）',
+      detail:'PDF 原单位为 ' + ([...units].join(' / ') || '待核验') +
+        (parts.some(p=>p.interim) ? '，含中期数据' : '')};
+    const result = Fin.parseReports(nameOverride || company || '公司', reports, {unit:'元',source});
+    return Object.assign(result, {merged:reports.length > 1, sources:reports.length});
   }
 
   return { supported: supported, extract: extract, buildModel: buildModel };

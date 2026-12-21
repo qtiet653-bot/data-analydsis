@@ -88,7 +88,7 @@ window.FinUI = (function () {
   }
 
   function show(m) {
-    model = m;
+    model = F.withProvenance(m);
     analysis = F.analyze(model);
     tab = 'overview';
     render();
@@ -239,7 +239,7 @@ window.FinUI = (function () {
 
   /** 当前模型全部图表的数据（不依赖当前页签是否渲染） */
   function allChartSpecs() {
-    const d = model.data;
+    const d = Object.fromEntries(Object.keys(model.data).map(k=>[k,model.periods.map((_,i)=>F.valueAt(model,k,i))]));
     const r = analysis.ratios;
     const list = [];
 
@@ -286,7 +286,7 @@ window.FinUI = (function () {
       spec: {
         type: 'radar',
         indicators: Object.keys(g).map(function (k) { return { name: g[k].label, max: 100 }; }),
-        series: [{ name: '得分', values: Object.keys(g).map(function (k) { return g[k].score || 0; }) }]
+        series: [{ name: '得分', values: Object.keys(g).map(function (k) { return g[k].score ?? null; }) }]
       }
     });
 
@@ -296,12 +296,12 @@ window.FinUI = (function () {
         const row = cmp.rows.filter(function (x) { return x.key === k; })[0];
         return row ? { label: row.label, value: row.value, p25: row.p25, median: row.median, p75: row.p75, percentile: row.percentile } : null;
       }).filter(Boolean);
-      list.push({ title: '行业分位（' + cmp.name + '）', spec: { type: 'band', rows: rows } });
+      list.push({ title: '经验基准估计分位（' + cmp.name + '）', spec: { type: 'band', rows: rows } });
     }
 
     if (analysis.dcf && analysis.dcf.ok) {
       list.push({
-        title: '预测期 FCFF',
+        title: '预测期 FCFF（基准实际年度 '+analysis.dcf.basePeriod+'）',
         spec: {
           type: 'bar',
           categories: analysis.dcf.rows.map(function (x) { return '第 ' + x.year + ' 年'; }),
@@ -315,12 +315,12 @@ window.FinUI = (function () {
 
   function exportChartsCSV() {
     const list = allChartSpecs();
-    if (EX.chartsCSV(model.name + '-图表数据', list)) toast('已导出 ' + list.length + ' 张图表的数据');
+    if (EX.chartsCSV(model.name + '-图表数据', list, F.valuationRows(analysis.dcf))) toast('已导出 ' + list.length + ' 张图表的数据');
     else toast('没有可导出的图表', true);
   }
 
   function allDataBlocks() {
-    const d = model.data;
+    const d = Object.fromEntries(Object.keys(model.data).map(k=>[k,model.periods.map((_,i)=>F.valueAt(model,k,i))]));
     const blocks = [];
     const r = analysis.ratios;
 
@@ -330,16 +330,21 @@ window.FinUI = (function () {
       columns: ['科目'].concat(model.periods),
       rows: Object.keys(d).map(function (k) {
         return [labelOf(k)].concat(d[k].map(function (v) {
-          return (v === null || v === undefined) ? null : +(+v).toFixed(4);
+          return Number.isFinite(v) ? v : null;
         }));
       })
     });
 
+    blocks.push({title:'报告期与来源', columns:['期间','类型','状态','报表口径','币种'],
+      rows:model.periods.map((p,i)=>{const m=model.periodMeta?.[i]||F.periodInfo(p);return [p,m.type,m.status,m.scope,m.currency];})});
+    blocks.push({title:'科目取数来源',columns:['科目','期间','值（元）','性质','原表行名','原单位','原期间','来源ID','公式','覆盖','限制'],
+      rows:Object.keys(d).flatMap(k=>model.periods.map((p,i)=>{const c=model.cellMeta?.[k]?.[i]||{};return [
+        labelOf(k),p,F.valueAt(model,k,i),c.kind,c.originalLabel,c.originalUnit,c.originalPeriod,c.sourceId,c.formula,c.coverage,c.reason];}))});
     blocks.push({
       title: '财务比率',
       columns: ['指标', '分组'].concat(model.periods),
       rows: F.METRICS.map(function (m) {
-        return [m.label, F.GROUP_LABEL[m.group]].concat((r.series[m.key] || []).map(function (v) {
+        return [metricLabel(m), F.GROUP_LABEL[m.group]].concat((r.series[m.key] || []).map(function (v) {
           return (v === null || v === undefined || !isFinite(v)) ? null : +v.toFixed(6);
         }));
       })
@@ -359,13 +364,18 @@ window.FinUI = (function () {
         return BEN.METRICS.filter(function (m) { return m.key === k; })[0] || { label: k, fmt: 'pct' };
       });
       blocks.push({
-        title: '行业指标对照 · ' + cmp.name,
-        columns: ['指标', '本公司', 'P25', '行业中位', 'P75', '分位', '判断'],
+        title: '内置经验基准 · ' + cmp.name, note:cmp.benchmarkLabel,
+        columns: ['指标', '本公司', 'P25', '经验中位', 'P75', '经验估计分位', '判断','与中位方向比较'],
         rows: cmp.rows.map(function (x) {
           return [x.label, +(+x.value).toFixed(6), +(+x.p25).toFixed(6), +(+x.median).toFixed(6), +(+x.p75).toFixed(6),
-            x.percentile === null ? null : +x.percentile.toFixed(1), x.verdictText];
+            x.percentile === null ? null : +x.percentile.toFixed(1), x.verdictText,x.medianRelationText];
         })
       });
+      if(cmp.peerSource==='custom' && window.Peer) {
+        const pa=Peer.analyze(cmp.peers.filter(p=>!p.isCompany),cmp.values,cmp.peerContext);
+        blocks.push({title:'导入真实同业样本排名',note:'同实际年度、报表口径和币种；有效同业至少3家；中位值排除本公司',columns:['指标','本公司','可比样本数','同业中位','排名','合计','判断'],
+          rows:pa.metrics.map(m=>[m.label,m.mine.value,m.comparableCount,m.median,m.mine.rank,m.mine.total,m.mine.verdict.text])});
+      }
       if (cmp.companies && cmp.companies.length) {
         blocks.push({
           title: '行业代表企业 · ' + cmp.name,
@@ -374,10 +384,10 @@ window.FinUI = (function () {
         });
       }
       blocks.push({
-        title: '可比公司对照',
-        columns: ['公司', '定位'].concat(pDefs.map(function (x) { return x.label; })),
+        title: '可比公司对照', note:cmp.peerLabel,
+        columns: ['公司', '定位','报告期','口径','币种','数据来源'].concat(pDefs.map(function (x) { return x.label; })),
         rows: cmp.peers.map(function (peer) {
-          return [peer.name, peer.tag].concat(cmp.peerKeys.map(function (k) {
+          return [peer.name, peer.tag,peer.period||'',peer.scope||'',peer.currency||'',peer.source||cmp.peerLabel].concat(cmp.peerKeys.map(function (k) {
             const v = peer.values[k];
             return (v === null || v === undefined || !isFinite(v)) ? null : +(+v).toFixed(6);
           }));
@@ -402,6 +412,10 @@ window.FinUI = (function () {
     }
 
     const dcf = analysis.dcf;
+    if(dcf) {
+      blocks.push({title:'估值状态',columns:['项目','取值'],rows:F.valuationRows(dcf)});
+      blocks.push({title:'估值假设及来源',columns:['假设','取值（比率为小数）','来源','推导基期','说明'],rows:F.assumptionRows(dcf)});
+    }
     if (dcf && dcf.ok) {
       blocks.push({
         title: 'DCF 测算',
@@ -410,14 +424,14 @@ window.FinUI = (function () {
           return [x.year, x.revenue, x.ebit, x.nopat, x.da, x.capex, x.dnwc, x.fcff, x.pv];
         }).concat([
           [],
-          ['WACC', dcf.wacc], ['永续增速 g', model.assumptions.g],
+          ['基准期',dcf.basePeriod], ['输出级别',dcf.level], ['WACC', dcf.wacc], ['永续增速 g', dcf.assumptions.g],
           ['企业价值 EV', dcf.ev], ['股权价值', dcf.equityValue], ['每股内在价值', dcf.perShare]
         ])
       });
       const sens = analysis.sensitivity;
       if (sens) {
         blocks.push({
-          title: '敏感性分析 · 每股价值（元）',
+          title: '敏感性分析 · '+({ev:'企业价值',equityValue:'股权价值',perShare:'每股价值'}[sens.metric])+'（元）',
           columns: ['WACC \\ g'].concat(sens.gs.map(function (x) { return +(x * 100).toFixed(2) + '%'; })),
           rows: sens.matrix.map(function (row, i) {
             return [+(sens.waccs[i] * 100).toFixed(2) + '%'].concat(row.map(function (v) {
@@ -431,7 +445,7 @@ window.FinUI = (function () {
     const rel = analysis.relative;
     if (rel) {
       blocks.push({
-        title: '相对估值',
+        title: '相对估值', note:'基准实际年度：'+(rel.basePeriod||'无')+'；空值代表未披露或公式不适用',
         columns: ['指标', '取值（x）', '参考下限', '参考上限'],
         rows: [
           ['PE', rel.pe === null ? null : +rel.pe.toFixed(4), 15, 25],
@@ -512,15 +526,15 @@ window.FinUI = (function () {
 
   function kpiRow() {
     const r = analysis.ratios;
-    const i = model.periods.length - 1;
+    const i = F.baseIndex(model);
     const d = model.data;
     const cards = [];
 
-    const rev = d.revenue[i];
+    const rev = F.valueAt(model,"revenue",i);
     const g = r.series.revGrowth[i];
     cards.push(kpi('营业收入', fmt.money(rev), g === null ? null : fmt.signed(g) + ' 同比', g));
 
-    const np = d.netProfit[i];
+    const np = F.valueAt(model,"netProfit",i);
     const ng = r.series.npGrowth[i];
     cards.push(kpi('净利润', fmt.money(np), ng === null ? null : fmt.signed(ng) + ' 同比', ng));
 
@@ -636,7 +650,7 @@ window.FinUI = (function () {
   /** 同业样本的来源与数据期间说明 */
   function peersSampleNote(cmp) {
     const meta = model.peerMeta || {};
-    const lastP = model.periods[model.periods.length - 1];
+    const lastP = cmp.peerContext.period || '无可用年度';
     let title, lines;
 
     if (cmp.peerSource === 'custom') {
@@ -653,7 +667,7 @@ window.FinUI = (function () {
         '数据期间：' + (per.length ? per.join(' / ') : '未填写，无法确认与本公司最近一期（' + lastP + '）是否同期'),
         per.length > 1 ? '注意：这批同业数据混用了多个报告期，横向对比仅供参考' : '',
         mismatch ? '注意：同业期间与本公司最近一期（' + lastP + '）不一致，横向对比仅供参考' : '',
-        '页面不校验各家公司口径是否一致；比率的分母口径（期末 / 平均）以各公司披露为准'
+        '仅同实际财年、同报表口径、同币种且每项至少 3 家去重同业参与排名；比率定义仍需用户核对。'
       ];
     } else {
       title = '同业样本：内置定位原型典型值';
@@ -704,7 +718,7 @@ window.FinUI = (function () {
   /* ================= 概览 ================= */
 
   function overviewTab() {
-    const d = model.data;
+    const d = Object.fromEntries(Object.keys(model.data).map(k=>[k,model.periods.map((_,i)=>F.valueAt(model,k,i))]));
     const r = analysis.ratios;
     const wrap = h('div', { class: 'fin-grid' });
     const nm = model.name;
@@ -765,22 +779,19 @@ window.FinUI = (function () {
     return wrap;
   }
 
+  function metricLabel(m) {
+    return m.key==='roic' && analysis.ratios.details.roic.some(v=>v.coverage==='borrowingsOnly' && v.value!==null)
+      ? 'ROIC（含借款代理口径）' : m.label;
+  }
+
   function takeaways() {
     const r = analysis.ratios;
-    const i = model.periods.length - 1;
-    const d = analysis.dcf;
     const items = [];
 
-    const cagr = (function () {
-      const v = model.data.revenue.filter(function (x) { return x !== null && x > 0; });
-      if (v.length < 2) return null;
-      return Math.pow(v[v.length - 1] / v[0], 1 / (v.length - 1)) - 1;
-    })();
-    if (cagr !== null) {
-      items.push('营收 ' + (cagr >= 0 ? '年复合增长 ' : '年复合下滑 ') + fmt.pct(Math.abs(cagr)) +
-        '，最近一期 ' + fmt.signed(r.series.revGrowth[i]) + '，' +
-        (r.series.revGrowth[i] > 0.15 ? '仍处在扩张通道。' : r.series.revGrowth[i] > 0 ? '增速已回落至个位数区间。' : '收入端出现收缩。'));
-    }
+    const cagr=F.cagrOf(model,'revenue');
+    const latest=r.latest.revGrowth;
+    items.push('营收 CAGR '+F.cagrText(cagr)+'，最新实际年度同比 '+
+      (latest.value===null?(r.details.revGrowth[r.latestIndex]?.reason||'未知'):fmt.signed(latest.value))+'。');
     if (analysis.dupont.roe !== null) {
       items.push('ROE ' + fmt.pct(analysis.dupont.roe) + '，由净利率 ' + fmt.pct(analysis.dupont.netMargin) +
         '、资产周转 ' + fmt.x(analysis.dupont.taTurn) + '、权益乘数 ' + fmt.x(analysis.dupont.leverage) + ' 三项驱动。');
@@ -789,12 +800,8 @@ window.FinUI = (function () {
       const cmp = analysis.bench;
       const top = cmp.rows.filter(function (x) { return x.dir !== 'neutral' && x.percentile !== null; })
         .sort(function (x, y) { return y.percentile - x.percentile; })[0];
-      items.push('行业对标：以「' + cmp.name + '」为参照，综合分位 ' + cmp.overall.toFixed(0) + '（' + cmp.rankWord + '）' +
-        (top ? '，' + top.label + '为 ' + top.valueText + '，处于第 ' + top.percentile.toFixed(0) + ' 百分位。' : '。'));
-    }
-    if (d.ok && d.perShare && d.price) {
-      items.push('DCF 内在价值 ' + d.perShare.toFixed(2) + ' 元 / 股，现价 ' + d.price + ' 元，' +
-        (Math.abs(d.upside) < 0.1 ? '定价基本合理。' : d.upside > 0 ? '存在 ' + fmt.pct(d.upside) + ' 折价。' : '溢价 ' + fmt.pct(-d.upside) + '。'));
+      items.push('行业对标：以「' + cmp.name + '」为参照，经验估计分位 ' + cmp.overall.toFixed(0) + '（' + cmp.rankWord + '）' +
+        (top ? '，' + top.label + '为 ' + top.valueText + '，经验估计分位 ' + top.percentile.toFixed(0) + '。' : '。'));
     }
 
     return h('div', { class: 'fin-card span-4 takeaway-card' }, [
@@ -833,7 +840,7 @@ window.FinUI = (function () {
     const radarSpec = {
       type: 'radar',
       indicators: Object.keys(groups).map(function (g) { return { name: groups[g].label, max: 100 }; }),
-      series: [{ name: '得分', values: Object.keys(groups).map(function (g) { return groups[g].score || 0; }) }],
+      series: [{ name: '得分', values: Object.keys(groups).map(function (g) { return groups[g].score ?? null; }) }],
       height: 320
     };
     const radarEl = h('div', { class: 'chart-box', style: { flex: '1 1 58%', minWidth: '240px' } });
@@ -882,16 +889,17 @@ window.FinUI = (function () {
     const n = model.periods.length;
     const rows = metrics.map(function (m) {
       const vals = series[m.key];
-      const last = vals[n - 1];
+      const last = vals[analysis.ratios.latestIndex] ?? null;
       const score = scoreOfValue(last, m);
       const cells = vals.map(function (v, i) {
         return h('td', {
-          class: 'num' + (i === n - 1 ? ' latest' : '')
+          class: 'num' + (i === analysis.ratios.latestIndex ? ' latest' : ''),
+          title: analysis.ratios.details[m.key]?.[i]?.reason || (m.key==='roic'&&analysis.ratios.details.roic[i]?.coverage==='borrowingsOnly'?'简化 ROIC（借款代理口径）':null)
         }, [h('span', { text: fmtMetric(v, m.fmt) })]);
       });
       return h('tr', null, [
         h('td', { class: 'metric-name' }, [
-          h('span', { text: m.label }),
+          h('span', { text: metricLabel(m) }),
           h('i', { class: 'dot s-' + (score || 0) })
         ])
       ].concat(cells));
@@ -899,7 +907,7 @@ window.FinUI = (function () {
 
     const table = h('table', { class: 'fin-table' }, [
       h('thead', null, [h('tr', null, [h('th', { text: '指标' })].concat(
-        model.periods.map(function (p, i) { return h('th', { class: 'num' + (i === model.periods.length - 1 ? ' latest' : ''), text: p }); })
+        model.periods.map(function (p, i) { return h('th', { class: 'num' + (i === analysis.ratios.latestIndex ? ' latest' : ''), text: p }); })
       ))]),
       h('tbody', null, rows)
     ]);
@@ -908,7 +916,7 @@ window.FinUI = (function () {
       ? '—' : analysis.ratios.groups[groupKey].score.toFixed(0)) + ' 分';
     const expCols = ['指标'].concat(model.periods);
     const expRows = metrics.map(function (m) {
-      return [m.label].concat((series[m.key] || []).map(function (v) {
+      return [metricLabel(m)].concat((series[m.key] || []).map(function (v) {
         return (v === null || v === undefined || !isFinite(v)) ? null : +v.toFixed(6);
       }));
     });
@@ -952,6 +960,7 @@ window.FinUI = (function () {
     { key: 'nwcRatio', label: '营运资本 / 营收', type: 'pct' },
     { key: 'horizon', label: '预测期', type: 'int', suffix: '年' },
     { key: 'g', label: '永续增速', type: 'pct' },
+    { key: 'wacc', label: '手动 WACC（留空自动）', type: 'pct' },
     { key: 'rf', label: '无风险利率', type: 'pct' },
     { key: 'erp', label: '风险溢价', type: 'pct' },
     { key: 'beta', label: 'Beta', type: 'num' },
@@ -1142,7 +1151,7 @@ window.FinUI = (function () {
           h('b', { text: cmp.name }),
           auto ? h('span', { class: 'tag ' + (p.weak ? 't-neutral' : 't-brand'), text: p.weak ? '默认参照' : '自动识别' })
             : h('span', { class: 'tag t-neutral', text: '手动指定' }),
-          cmp.peerSource === 'custom' ? h('span', { class: 'tag t-good', text: '自定义对标' }) : null
+          cmp.peerSource === 'custom' ? h('span', { class: 'tag t-good', text: '已导入同业样本' }) : null
         ]),
         h('p', { class: 'peer-desc', text: cmp.desc }),
         h('div', { class: 'peer-switch' }, [
@@ -1151,9 +1160,9 @@ window.FinUI = (function () {
         ])
       ]),
       h('div', { class: 'peer-score' }, [
-        h('span', { text: '综合分位' }),
+        h('span', { text: '经验基准估计分位' }),
         h('b', { text: cmp.overall === null ? '—' : cmp.overall.toFixed(0) }),
-        h('em', { text: cmp.rankWord + ' · ' + cmp.betterCount + '/' + cmp.judgedCount + ' 项优于中位' })
+        h('em', { text: cmp.rankWord + ' · ' + cmp.betterCount + '/' + cmp.judgedCount + ' 项优于中位 · '+cmp.tieCount+' 项持平' })
       ])
     ]);
     wrap.appendChild(h('div', { class: 'fin-grid' }, [head]));
@@ -1228,7 +1237,7 @@ window.FinUI = (function () {
     const bandEl = h('div', { class: 'chart-box' });
     pendingCharts([{ el: bandEl, spec: bandSpec }]);
     wrap.appendChild(h('div', { class: 'fin-grid' }, [
-      card('行业分位定位', '圆点在色带左侧＝低于行业中位，颜色表示相对优劣', bandEl, 'span-4',
+      card('内置经验基准定位', '圆点位置为原始数值；颜色按指标方向，不代表真实样本排名', bandEl, 'span-4',
         expChart(nm + '-行业分位定位', bandSpec))
     ]));
 
@@ -1252,9 +1261,9 @@ window.FinUI = (function () {
       h('thead', null, [h('tr', null, [
         h('th', { text: '指标' }),
         h('th', { class: 'num', text: '本公司' }),
-        h('th', { class: 'num', text: '行业中位' }),
+        h('th', { class: 'num', text: '经验中位' }),
         h('th', { class: 'num', text: 'P25 – P75' }),
-        h('th', { class: 'num', text: '分位' }),
+        h('th', { class: 'num', text: '估计分位' }),
         h('th', { text: '判断' })
       ])]),
       tbody
@@ -1263,10 +1272,10 @@ window.FinUI = (function () {
       card('指标对照', '共 ' + cmp.rows.length + ' 项，分位越高质量越好',
         h('div', { class: 'ratio-table-wrap' }, [table]), 'span-4',
         expTable(nm + '-行业指标对照',
-          ['指标', '本公司', 'P25', '行业中位', 'P75', '分位', '判断'],
+          ['指标', '本公司', 'P25', '经验中位', 'P75', '经验估计分位', '判断','与中位方向比较'],
           cmp.rows.map(function (r) {
             return [r.label, +(+r.value).toFixed(6), +(+r.p25).toFixed(6), +(+r.median).toFixed(6), +(+r.p75).toFixed(6),
-              r.percentile === null ? null : +r.percentile.toFixed(1), r.verdictText];
+              r.percentile === null ? null : +r.percentile.toFixed(1), r.verdictText,r.medianRelationText];
           })))
     ]));
 
@@ -1288,6 +1297,7 @@ window.FinUI = (function () {
             h('em', { class: 'peer-tag', text: peer.tag })
           ]),
           peer.code ? h('div', { class: 'peer-ex', text: peer.code }) : null,
+          cmp.peerSource==='custom'?h('div',{class:'peer-ex',text:[peer.period||'期间未知',peer.scope||'口径未知',peer.currency||'币种未知',peer.source||'来源未填'].join(' · ')}):null,
           (peer.examples && peer.examples.length) ? h('div', { class: 'peer-ex', text: '≈ ' + peer.examples.join(' / ') }) : null
         ])
       ].concat(pKeys.map(function (k, i) {
@@ -1310,9 +1320,9 @@ window.FinUI = (function () {
           h('table', { class: 'fin-table peer-table' }, [h('thead', null, [pHead]), pBody])
         ]), 'span-4',
         expTable(nm + '-可比公司对照',
-          ['公司', '定位'].concat(pDefs.map(function (d) { return d.label; })),
+          ['公司', '定位','报告期','口径','币种','数据来源'].concat(pDefs.map(function (d) { return d.label; })),
           cmp.peers.map(function (peer) {
-            return [peer.name, peer.tag].concat(pKeys.map(function (k, i) {
+            return [peer.name, peer.tag,peer.period||'',peer.scope||'',peer.currency||'',peer.source||cmp.peerLabel].concat(pKeys.map(function (k, i) {
               const v = peer.values[k];
               return (v === null || v === undefined || !isFinite(v)) ? null : +(+v).toFixed(6);
             }));
@@ -1322,7 +1332,7 @@ window.FinUI = (function () {
     if (cmp.peerSource === 'custom') {
       wrap.appendChild(h('div', { class: 'fin-grid' }, [
         h('div', { class: 'fin-card span-4 peer-fine-card' }, [
-          h('p', { class: 'peer-fine', text: '当前使用你导入的 ' + cmp.peerCount + ' 家可比公司数据；分位仍按行业区间换算，改回内置原型或重新导入可随时切换。' }),
+          h('p', { class: 'peer-fine', text: '当前单独展示你导入的 ' + cmp.peerCount + ' 家样本；经验区间与估计分位不变，同业排名仅使用符合口径的样本。' }),
           h('div', { class: 'peer-actions' }, [
             h('button', { class: 'btn-ghost sm', text: '重新导入', onClick: openPeerImport }),
             h('button', { class: 'btn-ghost sm', text: '恢复内置原型', onClick: clearPeerSet })
@@ -1334,12 +1344,12 @@ window.FinUI = (function () {
     /* ---------- 4b. 同业横向对比 / 排名 / 管理（使用导入数据时） ---------- */
 
     if (cmp.peerSource === 'custom' && window.Peer && cmp.peerCount > 0) {
-      const peerAn = Peer.analyze(cmp.peers.filter(function (p) { return !p.isCompany; }), cmp.values);
+      const peerAn = Peer.analyze(cmp.peers.filter(function (p) { return !p.isCompany; }), cmp.values, cmp.peerContext);
       const meta = model.peerMeta || {};
 
       /* --- 同业横向对比矩阵 --- */
       const mHead = h('tr', null, [h('th', { text: '指标' })]
-        .concat(peerAn.metrics.length ? peerAn.metrics[0].rows.map(function (r) {
+        .concat(peerAn.companies.length ? peerAn.companies.map(function (r) {
           return h('th', { class: 'num' + (r.isCompany ? ' comp' : ''), text: r.isCompany ? '本公司' : r.name.slice(0, 9) });
         }) : []));
       const mBody = h('tbody');
@@ -1348,24 +1358,21 @@ window.FinUI = (function () {
           .concat(m.rows.map(function (r) {
             let cls = 'num';
             const bV = m.best ? m.best.value : null, wV = m.worst ? m.worst.value : null;
-            if (m.count >= 2 && bV !== wV) {
+            if (m.mine.rank !== null && r.eligible && r.value!==null && bV !== wV) {
               if (r.value === bV) cls += ' v-good';
               else if (r.value === wV) cls += ' v-bad';
             }
             if (r.isCompany) cls += ' latest';
-            return h('td', { class: cls, text: Peer.fmtVal(m, r.value) });
+            return h('td', { class: cls, text: Peer.fmtVal(m, r.value), title:r.reason||'' });
           }))));
       });
       wrap.appendChild(h('div', { class: 'fin-grid' }, [
-        card('同业横向对比', '绿＝同业最优，红＝同业最差（按指标方向），带底色列为本公司；列为导入的 ' + peerAn.peerCount + ' 家同业',
+        card('同业横向对比', '仅可排名指标标色，绿＝方向最优，红＝方向最弱，带底色列为本公司；列为导入的 ' + peerAn.peerCount + ' 家同业',
           h('div', { class: 'ratio-table-wrap' }, [
             h('table', { class: 'fin-table peer-table' }, [h('thead', null, [mHead]), mBody])
           ]), 'span-4',
           expTable(nm + '-同业横向对比',
-            ['指标'].concat(peerAn.metrics.length ? peerAn.metrics[0].rows.map(function (r) { return r.name; }) : []),
-            peerAn.metrics.map(function (m) {
-              return [m.label].concat(m.rows.map(function (r) { return +(r.value).toFixed(6); }));
-            })))
+            Peer.comparisonTable(peerAn).head, Peer.comparisonTable(peerAn).body))
       ]));
 
       /* --- 本公司排名与差异 --- */
@@ -1444,10 +1451,7 @@ window.FinUI = (function () {
               class: 'btn-ghost sm', text: '导出同业数据（CSV）',
               onClick: function () {
                 const labels = Peer.KEYS.map(function (k) { return peerFieldLabel(k); });
-                EX.csv(nm + '-已导入同业数据', PEER_COLS.slice(0, 3),
-                  (model.peerSet || []).map(function (p) {
-                    return [p.name, p.code || '', p.tag || '导入'];
-                  }));
+                EX.csv(nm + '-已导入同业数据', PEER_COLS, peerTemplateRows());
                 toast('已导出同业数据');
               }
             }),
@@ -1490,23 +1494,24 @@ window.FinUI = (function () {
 
   /* ================= 可比公司导入与管理 ================= */
 
-  const PEER_COLS = ['公司名称', '代码', '定位', '毛利率(%)', '净利率(%)', 'ROE(%)', '营收增速(%)', '资产负债率(%)', '总资产周转率'];
+  const PEER_COLS = ['公司名称', '代码', '定位','报告期','报表口径','币种','来源', '毛利率(%)', '净利率(%)', 'ROE(%)', '营收增速(%)', '资产负债率(%)', '总资产周转率'];
   const PEER_LABELS = { grossMargin: '毛利率', netMargin: '净利率', roe: 'ROE', revGrowth: '营收增速', debtRatio: '资产负债率', taTurn: '总资产周转率' };
 
   function pctCell(v) {
     if (v === null || v === undefined || !isFinite(v)) return '';
-    return (v * 100).toFixed(1);
+    return String(Number((v*100).toPrecision(15)));
   }
 
   function peerTemplateRows() {
     const cmp = analysis.bench;
     if (!cmp) return [];
+    if(cmp.peerSource!=='custom') return [['','','','','','','','','','','','','']];
     return cmp.peers.filter(function (x) { return !x.isCompany; }).map(function (x) {
       const t = x.values.taTurn;
-      return [x.name, x.code || '', x.tag,
+      return [x.name, x.code || '', x.tag,x.period||'',x.scope||'',x.currency||'',x.source||'',
         pctCell(x.values.grossMargin), pctCell(x.values.netMargin), pctCell(x.values.roe),
         pctCell(x.values.revGrowth), pctCell(x.values.debtRatio),
-        (t === null || t === undefined) ? '' : t.toFixed(2)];
+        (t === null || t === undefined) ? '' : t];
     });
   }
 
@@ -1514,7 +1519,7 @@ window.FinUI = (function () {
     if (k === 'name') return '公司名称';
     if (k === 'code') return '代码';
     if (k === 'tag') return '定位';
-    const f = Peer.METRIC_FIELDS.filter(function (x) { return x.key === k; })[0];
+    const f = Peer.INFO_FIELDS.concat(Peer.METRIC_FIELDS).find(x=>x.key===k);
     return f ? f.label : k;
   }
 
@@ -1629,7 +1634,7 @@ window.FinUI = (function () {
     const pastePane = h('div', { class: 'pane active' }, [
       h('div', { class: 'field' }, [ta]),
       h('div', { class: 'import-actions' }, [
-        h('button', { class: 'link-btn', text: '重新填入当前原型', onClick: function () { ta.value = template(); } }),
+        h('button', { class: 'link-btn', text: '重新填入导入模板', onClick: function () { ta.value = template(); } }),
         h('button', {
           class: 'link-btn', text: '下载模板 CSV',
           onClick: function () {
@@ -1659,10 +1664,9 @@ window.FinUI = (function () {
     // 选填：这批同业比率对应的报告期，用于提示与本公司最近一期是否同期
     const periodInput = h('input', {
       type: 'text', class: 'peer-period-input', maxlength: '20',
-      placeholder: '选填，如 2025 年报', title: '这批同业比率对应的报告期。不填时页面会提示无法确认是否与本公司同期'
+      placeholder: '选填，如 2025 年报', title: '仅补充本批无报告期的行；旧样本不会被追溯修改'
     });
-    const prevPeriods = (model.peerMeta && model.peerMeta.periods) || [];
-    if (prevPeriods.length === 1) periodInput.value = prevPeriods[0];
+
 
     const reportBox = h('div', { class: 'peer-report' });
     const err = h('div', { class: 'err' });
@@ -1684,7 +1688,7 @@ window.FinUI = (function () {
       return {
         existing: (modeSel.value === 'merge' && model.peerSet && model.peerSet.length) ? model.peerSet : null,
         mode: modeSel.value,
-        dup: dupSel.value
+        dup: dupSel.value, defaultPeriod:periodInput.value.trim()
       };
     }
 
@@ -1745,7 +1749,7 @@ window.FinUI = (function () {
       h('div', { class: 'modal-head' }, [
         h('div', null, [
           h('h3', { text: '导入同行业企业数据' }),
-          h('p', { text: '真实财报的比率指标，替换内置的定位原型；先解析预览，确认后再写入' })
+          h('p', { text: '导入真实财报比率与期间、口径、币种；经验基准保持不变' })
         ]),
         h('button', { class: 'icon-btn', onClick: closeModal, html: ICON_X })
       ]),
@@ -1776,11 +1780,8 @@ window.FinUI = (function () {
                 : Peer.parseText(ta.value, currentOpts());
               if (!r.ok) { err.textContent = r.errors.length ? r.errors[0].reason : '解析失败'; return; }
               // 追加合并时保留原有的数据期间记录（必须在新数据写入前判断）
-              const keepMeta = (modeSel.value === 'merge' && model.peerSet && model.peerSet.length) ? model.peerMeta : null;
               model.peerSet = r.peers;
-              const perText = (periodInput.value || '').trim();
-              const perList = ((keepMeta && keepMeta.periods) || []).slice();
-              if (perText && perList.indexOf(perText) < 0) perList.push(perText);
+              const perList = Array.from(new Set(r.peers.map(p=>p.period).filter(Boolean)));
               model.peerMeta = {
                 source: srcTag === 'file' ? 'file' : 'paste',
                 importedAt: Date.now(), count: r.peers.length,
@@ -1824,13 +1825,11 @@ window.FinUI = (function () {
 
     function readRow(tr) {
       const inputs = tr.querySelectorAll('input.peer-in');
-      const order = ['name', 'tag', 'grossMargin', 'netMargin', 'roe', 'revGrowth', 'debtRatio', 'taTurn'];
+      const order = ['name','tag','period','scope','currency','source'].concat(Peer.KEYS);
       const row = { name: '', tag: '', values: {} };
       order.forEach(function (k, i) {
         const v = inputs[i] ? inputs[i].value : '';
-        if (k === 'name') row.name = v;
-        else if (k === 'tag') row.tag = v;
-        else row.values[k] = v;
+        if(Peer.KEYS.includes(k)) row.values[k]=v; else row[k]=v;
       });
       row.code = tr.getAttribute('data-code') || '';
       return row;
@@ -1839,11 +1838,12 @@ window.FinUI = (function () {
     function addRow(p) {
       const tr = h('tr', { 'data-code': p ? (p.code || '') : '' }, [
         h('td', null, [peerInput('name', p ? p.name : '')]),
-        h('td', null, [peerInput('tag', p ? p.tag : '')])
+        h('td', null, [peerInput('tag', p ? p.tag : '')]),
+        ...['period','scope','currency','source'].map(k=>h('td',null,[peerInput('tag',p?.[k]||'')]))
       ].concat(Peer.KEYS.map(function (k) {
         const f = Peer.METRIC_FIELDS.filter(function (x) { return x.key === k; })[0];
         const v = p ? p.values[k] : null;
-        return h('td', { class: 'num' }, [peerInput('num', v === null || v === undefined ? '' : (f.type === 'pct' ? (v * 100).toFixed(1) : v.toFixed(2)))]);
+        return h('td', { class: 'num' }, [peerInput('num', v === null || v === undefined ? '' : (f.type === 'pct' ? pctCell(v)+'%' : String(v)))]);
       })).concat([
         h('td', null, [h('button', {
           class: 'link-btn peer-del', text: '删除',
@@ -1857,7 +1857,7 @@ window.FinUI = (function () {
       h('div', { class: 'modal-head' }, [
         h('div', null, [
           h('h3', { text: '管理已导入同业数据' }),
-          h('p', { text: '直接编辑数值（百分比填 25.3 或 0.253 都可以），可删除行或添加新同业' })
+          h('p', { text: '直接编辑数值（百分比请填写带 % 的数值，例如 0.5%），可删除行或添加新同业' })
         ]),
         h('button', { class: 'icon-btn', onClick: closeModal, html: ICON_X })
       ]),
@@ -1899,7 +1899,7 @@ window.FinUI = (function () {
 
     const tbody = h('tbody');
     const table = h('table', { class: 'fin-table peer-manage-table' }, [
-      h('thead', null, [h('tr', null, [h('th', { text: '公司名称' }), h('th', { text: '定位' })]
+      h('thead', null, [h('tr', null, [h('th', { text: '公司名称' }), h('th', { text: '定位' }),...['报告期','报表口径','币种','来源'].map(l=>h('th',{text:l}))]
         .concat(['毛利率', '净利率', 'ROE', '营收增速', '资产负债率', '周转率'].map(function (l) { return h('th', { class: 'num', text: l }); }))
         .concat([h('th', { text: '' })]))]),
       tbody
@@ -1940,17 +1940,21 @@ window.FinUI = (function () {
           h('button', { class: 'link-btn', text: '恢复自动值', onClick: resetAssumptions }),
           exportBtn('计算过程文档（.md）', downloadCalcDoc),
           exportBtn('导出估值假设（CSV）', function () {
-            const rows = FIELDS.map(function (f) {
-              const v = model.assumptions[f.key];
-              return [f.label, (v === null || v === undefined) ? null
-                : (f.type === 'pct' ? +(v).toFixed(6) : v), f.type === 'pct' ? '小数（0.08 = 8%）' : ''];
-            });
-            if (EX.csv(model.name + '-估值假设', ['假设项', '取值', '说明'], rows)) toast('已导出估值假设');
+            const rows = F.assumptionRows(F.resolveAssumptions(model));
+            if (EX.csv(model.name + '-估值假设', ['假设项','取值（比率为小数）','来源','推导基期','说明'], rows)) toast('已导出估值假设');
           })
         ])
       ]),
-      h('div', { class: 'assump-hint', text: '增速、利润率、税率、折旧、资本开支与营运资本默认取最近一期实际值或历史复合增速，可直接修改。' }),
-      grid
+      h('div', { class: 'assump-hint', text: '留空使用自动值（灰色提示），0 为手动零值，无效输入不保存。历史财务指标不会因修改预测假设而改变。' }),
+      grid,
+      h('label', {class:'assump-hint'}, [
+        h('input',{type:'checkbox',checked:model.assumptions.useBorrowingsProxy===true,onChange:function(e){
+          model.assumptions.useBorrowingsProxy=e.target.checked;
+          (model.assumptionMeta ||= {}).useBorrowingsProxy={kind:'user',value:e.target.checked};
+          recompute(); scheduleSave();
+        }}),
+        ' 确认估值使用短期借款 + 长期借款代理值（可能遗漏债券、租赁负债）'
+      ])
     ]));
 
     const dcfBox = h('div', { class: 'fin-grid' });
@@ -1965,38 +1969,32 @@ window.FinUI = (function () {
   }
 
   function assumpField(f) {
-    const v = model.assumptions[f.key];
-    let shown = '';
-    if (v !== null && v !== undefined) {
-      if (f.type === 'pct') shown = (v * 100).toFixed(1);
-      else if (f.type === 'int') shown = String(Math.round(v));
-      else shown = String(v);
-    }
-    const input = h('input', {
-      type: 'number',
-      step: f.type === 'pct' ? '0.1' : (f.type === 'int' ? '1' : '0.01'),
-      value: shown
+    const resolved=F.resolveAssumptions(model), v=resolved.assumptions[f.key], meta=resolved.assumptionMeta[f.key];
+    const source=({user:'手动',derived:'历史推导',default:'默认'}[meta.kind]);
+    const shown=v===null||v===undefined?'':String(f.type==='pct'?Number((v*100).toPrecision(15)):v);
+    const input=h('input',{type:'number',step:f.type==='int'?'1':'any',
+      value:meta.kind==='user'?shown:'',placeholder:meta.kind==='user'?'':shown||'自动'});
+    const error=h('small',{class:'warn-text',text:''});
+    input.addEventListener('input',function(){input.setCustomValidity('');error.textContent='';});
+    input.addEventListener('change',function(){
+      const result=input.validity.badInput?{ok:false,reason:'请输入有限数值'}:F.assumptionInput(f.key,input.value,f.type);
+      if(!result.ok){error.textContent=result.reason;input.setCustomValidity(result.reason);input.reportValidity();return;}
+      model.assumptions[f.key]=result.value;
+      (model.assumptionMeta ||= {})[f.key]={kind:'user',value:result.value};
+      recompute();scheduleSave();
     });
-    input.addEventListener('change', function () {
-      const raw = parseFloat(input.value);
-      if (!isFinite(raw)) return;
-      model.assumptions[f.key] = f.type === 'pct' ? raw / 100 : raw;
-      recompute();
-      scheduleSave();
-    });
-    return h('label', { class: 'assump-field' }, [
-      h('span', { text: f.label }),
-      h('div', { class: 'assump-input' }, [
-        input,
-        f.suffix || (f.type === 'pct' ? h('em', { text: '%' }) : null)
-      ])
+    return h('label',{class:'assump-field'},[
+      h('span',{text:f.label+' · '+source+(meta.kind!=='user'&&shown?'：'+shown+(f.type==='pct'?'%':''):'')}),
+      h('div',{class:'assump-input'},[input,f.suffix||(f.type==='pct'?h('em',{text:'%'}):null)]),error
     ]);
   }
 
   function resetAssumptions() {
     const keep = { price: model.assumptions.price, shares: model.assumptions.shares };
-    const clone = Object.assign({}, model, { assumptions: keep });
-    model.assumptions = F.autoAssumptions(clone);
+    const clone = Object.assign({}, model, { assumptions: keep, assumptionMeta:{} });
+    const resolved=F.resolveAssumptions(clone);
+    model.assumptions=resolved.assumptions;
+    model.assumptionMeta=resolved.assumptionMeta;
     recompute();
     scheduleSave();
     render();
@@ -2014,14 +2012,15 @@ window.FinUI = (function () {
     if (!d.ok) {
       dcfBox.appendChild(h('div', { class: 'fin-card span-4 warn-card' }, [
         h('div', { class: 'fin-card-head' }, [h('strong', { text: 'DCF 估值不可用' })]),
-        h('p', { class: 'warn-text', text: d.reason || '缺少必要数据。' })
+        h('p', { class: 'warn-text', text: d.reason || '缺少必要数据。' }),
+        exportBtn('导出估值状态（CSV）',()=>EX.csv(model.name+'-估值状态',['项目','取值'],F.valuationRows(d)))
       ]));
     } else {
       const upside = d.upside;
       const verdict = upside === null ? '—' : Math.abs(upside) < 0.1 ? '基本合理' : upside > 0 ? '低估' : '高估';
       dcfBox.appendChild(h('div', { class: 'fin-card span-2' }, [
         h('div', { class: 'fin-card-head' }, [
-          h('strong', { text: 'DCF 内在价值' }),
+          h('strong', { text: 'DCF 内在价值 · 基准 '+d.basePeriod+(d.debtCoverage==='borrowingsOnly'?' · 借款代理口径':'') }),
           h('div', { class: 'head-right' }, [
             h('span', { text: 'WACC ' + fmt.pct(d.wacc, 2) + '（Ke ' + fmt.pct(d.ke, 2) + ' / Kd ' + fmt.pct(d.kd, 2) + '）' }),
             exportBtn('导出 DCF 测算明细（CSV）', function () {
@@ -2031,23 +2030,23 @@ window.FinUI = (function () {
               });
               rows.push([]);
               rows.push(['WACC', d.wacc]);
-              rows.push(['永续增速 g', model.assumptions.g]);
+              rows.push(['基准期',d.basePeriod],['输出级别',d.level],['永续增速 g', d.assumptions.g]);
               rows.push(['企业价值 EV', d.ev]);
               rows.push(['股权价值', d.equityValue]);
-              rows.push(['每股内在价值', d.perShare]);
+              rows.push(['每股内在价值', d.perShare],[],...F.valuationRows(d),[],['假设','取值','来源','基期','说明'],...F.assumptionRows(d));
               if (EX.csv(model.name + '-DCF测算', cols, rows)) toast('已导出 DCF 测算明细');
             })
           ])
         ]),
         h('div', { class: 'dcf-main' }, [
           h('div', { class: 'dcf-per' }, [
-            h('span', { text: '每股价值' }),
-            h('b', { text: d.perShare ? d.perShare.toFixed(2) : '—' }),
+            h('span', { text: d.level==='ev'?'企业价值 EV':d.level==='equityValue'?'股权价值':'每股价值' }),
+            h('b', { text: d.perShare!==null?d.perShare.toFixed(2):fmt.money(d[d.level]) }),
             h('em', { text: '元' })
           ]),
           h('div', { class: 'dcf-verdict ' + (upside === null ? '' : upside > 0.1 ? 'good' : upside < -0.1 ? 'bad' : 'ok') }, [
             h('b', { text: verdict }),
-            h('span', { text: upside === null ? '未提供股价' : '较现价 ' + fmt.signed(upside) })
+            h('span', { text: upside === null ? (d.level==='ev'?'净债务待核验，仅 EV 可算':'缺少可比股价或股数') : '较现价 ' + fmt.signed(upside) })
           ])
         ]),
         h('div', { class: 'dcf-grid' }, [
@@ -2094,7 +2093,7 @@ window.FinUI = (function () {
   }
 
   function sensitivityCard(sens) {
-    const perShare = sens.metric !== 'equityValue';
+    const perShare = sens.metric === 'perShare';
     const head = h('tr', null, [h('th', { text: 'WACC \\ g' })].concat(
       sens.gs.map(function (g) { return h('th', { class: 'num', text: fmt.pct(g, 1) }); })
     ));
@@ -2111,7 +2110,7 @@ window.FinUI = (function () {
       h('div', { class: 'fin-card-head' }, [
         h('strong', { text: '敏感性分析' }),
         h('div', { class: 'head-right' }, [
-          h('span', { text: perShare ? '每股价值（元）随 WACC 与永续增速变化' : '股权价值（元）随 WACC 与永续增速变化 · 填入股价与总股本可切换为每股价值' }),
+          h('span', { text: perShare ? '每股价值（元）随 WACC 与永续增速变化' : (sens.metric==='ev'?'企业价值 EV':'股权价值')+'（元）随 WACC 与永续增速变化' }),
           exportBtn('导出敏感性矩阵（CSV）', function () {
             const cols = ['WACC \\ g'].concat(sens.gs.map(function (g) { return +(g * 100).toFixed(2) + '%'; }));
             const body = sens.matrix.map(function (row, i) {
@@ -2280,28 +2279,28 @@ window.FinUI = (function () {
       h('summary', { text: '查看计算过程（假设 → WACC → 逐年 FCFF → 估值链）' }),
       h('div', { class: 'calc-body' }, [
         h('p', { class: 'calc-note', text: '以下数字与上方卡片同源（Fin.analyze 实时计算），显示值为四舍五入结果、逐项复算可能有尾差；完整逐项代入（含 20 项比率的公式与代入值）请下载「计算过程说明书」。' }),
-        row('预测期营收增速（自动推导 CAGR，面板可改）', fmt.pct(a.growth)),
-        row('EBIT 利润率（最近一期实际值）', fmt.pct(a.ebitMargin)),
-        row('税率（所得税 ÷ 利润总额）', fmt.pct(a.taxRate)),
+        row('预测期营收增速（'+d.assumptionMeta.growth.kind+'）', fmt.pct(a.growth)),
+        row('预测 EBIT 利润率', fmt.pct(a.ebitMargin)),
+        row('预测税率（不影响历史 ROIC）', fmt.pct(a.taxRate)),
         row('永续增长率 g（终值用）', fmt.pct(a.g)),
         h('div', { class: 'calc-sec', text: '折现率 WACC（CAPM）' }),
         row('Ke = rf + β × ERP', fmt.pct(a.rf, 1) + ' + ' + a.beta.toFixed(2) + ' × ' + fmt.pct(a.erp, 1) + ' = ' + fmt.pct(d.ke, 2)),
         row('Kd（税后）= kd × (1 − t)', fmt.pct(a.kd, 1) + ' × (1 − ' + fmt.pct(a.taxRate, 1) + ') = ' + fmt.pct(d.kd, 2)),
         row('资本权重 E / D', fmt.pct(d.we, 1) + ' / ' + fmt.pct(d.wd, 1)),
-        row('WACC = Ke×We + Kd×Wd', fmt.pct(d.ke, 2) + ' × ' + fmt.pct(d.we, 1) + ' + ' + fmt.pct(d.kd, 2) + ' × ' + fmt.pct(d.wd, 1) + ' = ' + fmt.pct(d.wacc, 2)),
+        row(d.waccSource==='user'?'手动 WACC':'WACC = Ke×We + Kd×Wd', d.waccSource==='user'?fmt.pct(d.wacc,2):fmt.pct(d.ke, 2) + ' × ' + fmt.pct(d.we, 1) + ' + ' + fmt.pct(d.kd, 2) + ' × ' + fmt.pct(d.wd, 1) + ' = ' + fmt.pct(d.wacc, 2)),
         h('div', { class: 'calc-sec', text: '逐年 FCFF = EBIT×(1−t) + 折旧摊销 − 资本开支 − ΔNWC；折现因子 = 1/(1+WACC)^t' }),
         fcffTable,
         h('div', { class: 'calc-sec', text: '估值链' }),
         row('终值 TV = FCFF_H × (1+g) ÷ (WACC−g)', fmt.money(d.rows[d.rows.length - 1].fcff) + ' × (1 + ' + fmt.pct(a.g, 1) + ') ÷ (' + fmt.pct(d.wacc, 2) + ' − ' + fmt.pct(a.g, 1) + ') = ' + fmt.money(d.tv)),
         row('终值现值 PV(TV) = TV ÷ (1+WACC)^H', fmt.money(d.tv) + ' ÷ ' + Math.pow(1 + d.wacc, d.horizon).toFixed(4) + ' = ' + fmt.money(d.pvTv)),
         row('企业价值 EV = ΣPV(FCFF) + PV(TV)', fmt.money(d.pvFcff) + ' + ' + fmt.money(d.pvTv) + ' = ' + fmt.money(d.ev)),
-        row('净债务 = 有息负债 − 货币资金', fmt.money(F.lastValid(model.data.interestDebt) || 0) + ' − ' + fmt.money(F.lastValid(model.data.cash) || 0) + ' = ' + paren(d.netDebt)),
+        row('净债务 = ' + F.debtInputLabel(model) + ' − 货币资金', fmt.money(d.debtValue) + ' − ' + fmt.money(d.cashValue) + ' = ' + paren(d.netDebt)),
         row('股权价值 = EV − 净债务', fmt.money(d.ev) + ' − ' + paren(d.netDebt) + ' = ' + fmt.money(d.equityValue)),
         d.perShare !== null
           ? row('每股价值 = 股权价值 ÷ 股本', d.perShare.toFixed(2) + ' 元' + (d.price
-            ? '（现价 ' + a.price.toFixed(2) + ' 元，空间 ' + fmt.signed(d.upside) + '）'
+            ? '（现价 ' + d.price.toFixed(2) + ' 元，空间 ' + fmt.signed(d.upside) + '）'
             : '（未填股价，暂不计算较现价空间）'))
-          : h('p', { class: 'calc-note', text: '未填股本，页面按股权价值展示；在上方「估值假设」填入股本后自动切换为每股价值。' })
+          : h('p', { class: 'calc-note', text: d.level==='ev'?'净债务未知，股权及每股价值不可计算。':'未填有效股本，页面按股权价值展示。' })
       ])
     ]);
   }

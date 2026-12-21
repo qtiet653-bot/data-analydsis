@@ -182,7 +182,7 @@ window.GetUI = (function () {
         if (res.okStatements.length) {
           rec.status = 'ok';
           try {
-            const built = ImpPdf.buildModel([{ company: res.company, picked: res.picked }]);
+            const built = ImpPdf.buildModel([{ company: res.company, fileName: rec.name, picked: res.picked }]);
             rec.finMatrixOk = built.model.data && Object.keys(built.model.data).length;
             rec.finPeriods = built.model.periods.slice();
           } catch (e) { rec.finMatrixOk = 0; }
@@ -685,9 +685,9 @@ window.GetUI = (function () {
   async function buildPdfModels(pdfRecs) {
     if (!pdfRecs.length) return;
     // 按公司分组：不同公司各自成模型；同公司多份年报合并为多期模型
-    const groups = {};
-    pdfRecs.forEach(function (f) {
-      const key = f.company || f.name;
+    const groups = Object.create(null);
+    pdfRecs.forEach(function (f, i) {
+      const key = f.pdf.company ? 'company:' + f.pdf.company : 'unknown:' + i;
       (groups[key] = groups[key] || []).push(f);
     });
     const keys = Object.keys(groups);
@@ -696,7 +696,9 @@ window.GetUI = (function () {
     for (let i = 0; i < keys.length; i++) {
       try {
         const group = groups[keys[i]];
-        const built = ImpPdf.buildModel(group.map(function (f) { return { company: f.company, picked: f.pdf.picked }; }));
+        const built = ImpPdf.buildModel(group.map(function (f) { return {
+          company: f.pdf.company, fileName: f.name, picked: f.pdf.picked
+        }; }), group[0].company);
         if (hooks.createFinancialModel) hooks.createFinancialModel(built.model, built);
         created++;
         toastFn(group.length > 1
