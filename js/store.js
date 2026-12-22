@@ -73,25 +73,108 @@ window.Store = (function () {
     });
   }
 
-  function saveDataset(ds) {
-    if (demoOn()) return Promise.reject(window.Demo.readOnlyError());
-    return open().then(function (db) {
-      if (!db || useFallback) {
-        const all = ls();
-        all.datasets = all.datasets || {};
-        all.datasets[ds.id] = ds;
-        if (!lsSave(all)) throw new Error('本地存储空间不足，无法保存这份数据。请减少行数或拆分成多个文件。');
-        return ds;
-      }
-      return tx(ST_DATASETS, 'readwrite', function (s) { s.put(ds); }).then(function () { return ds; })
-        .catch(function () {
-          useFallback = true;
-          const all = ls();
-          all.datasets = all.datasets || {};
-          all.datasets[ds.id] = ds;
-          if (!lsSave(all)) throw new Error('本地存储空间不足，无法保存这份数据。请减少行数或拆分成多个文件。');
-          return ds;
-        });
+  const copy = v => JSON.parse(JSON.stringify(v));
+  const token = d => d?._insightRevision ?? null;
+  const fresh = () => globalThis.crypto?.randomUUID?.() || Date.now()+'-'+Math.random();
+  function conflict() { const e = Error('项目已更新或删除：请重新加载，保留草稿或导出 JSON'); e.code='CONFLICT'; return e; }
+  // The read, compare and put happen in one transaction. No fallback after an IDB error.
+  function atomic(db, names, mode, action) {
+    return new Promise((resolve,reject)=>{
+      let t, out, failure;
+      try { t=db.transaction(names,mode); } catch(e){ reject(e);return; }
+      const abort=e=>{failure=e;try{t.abort();}catch(_){}};
+      t.oncomplete=()=>resolve(out);
+      t.onabort=()=>reject(failure||t.error||Error('存储事务已中止，未提交'));
+      t.onerror=()=>{};
+      try{action(t,v=>{out=v;},abort);}catch(e){abort(e);}
+    });
+  }
+  function read(req,fn,abort){req.onsuccess=()=>{try{fn(req.result);}catch(e){abort(e);}};}
+  function edited(incoming,current,existing){
+    if(incoming.type!=='financial'&&current?.type!=='financial')return incoming;
+    if(existing||current){
+      if(!current||!existing||current.type!==incoming.type||token(current)!==token(incoming))throw conflict();
+    }else if(token(incoming)!==null)throw conflict();
+    const next={...incoming,_insightRevision:fresh()};
+    delete next.modeling;
+    if(current?.modeling)next.modeling=current.modeling;
+    return next;
+  }
+  async function saveDataset(ds,opts={}) {
+    if (demoOn()) throw window.Demo.readOnlyError();
+    const incoming=copy(ds),existing=opts.existing===true||token(incoming)!==null;
+    if(incoming.modeling&&!existing)throw Error('新建项目不能直接写入建模区，请使用已验证的备份恢复');
+    const db=await open();
+    let saved;
+    if(!db||useFallback){
+      const all=ls();all.datasets=all.datasets||{};
+      saved=edited(incoming,all.datasets[ds.id],existing);
+      if(saved.modeling)throw Error('降级存储不能修改含建模修订的项目');
+      all.datasets[ds.id]=saved;
+      if(!lsSave(all))throw Error('本地存储空间不足，未保存');
+    }else{
+      saved=await atomic(db,[ST_DATASETS],'readwrite',(t,done,abort)=>{
+        const s=t.objectStore(ST_DATASETS);
+        read(s.get(incoming.id),current=>{const next=edited(incoming,current,existing);s.put(next);done(next);},abort);
+      });
+    }
+    if(saved.type==='financial'){ds._insightRevision=saved._insightRevision;if(saved.modeling)ds.modeling=saved.modeling;}
+    return saved;
+  }
+  async function saveModeling(id,expectedRevision,snapshot,revision){
+    if(demoOn())throw window.Demo.readOnlyError();
+    const snapInput=JSON.parse(FinSnapshot.canonical(snapshot)),revInput=JSON.parse(FinSnapshot.canonical(revision));
+    const snap=await FinSnapshot.restore(snapInput),rev=await Modeling.verifyRevision(snap,revInput);
+    const db=await open();
+    if(!db||useFallback)throw Error('当前为 localStorage 降级模式，仅允许试算和下载 JSON');
+    return atomic(db,[ST_DATASETS],'readwrite',(t,done,abort)=>{
+      const s=t.objectStore(ST_DATASETS);
+      read(s.get(id),current=>{
+        if(!current||current.type!=='financial'||token(current)!==expectedRevision)throw conflict();
+        const next={...current,modeling:Modeling.append(current.modeling,snap,rev,id),_insightRevision:fresh()};
+        s.put(next);done(next);
+      },abort);
+    });
+  }
+
+  async function exportState(){
+    if(demoOn())throw window.Demo.readOnlyError();
+    const db=await open();
+    if(!db||useFallback){
+      const all=ls();return {datasets:Object.values(all.datasets||{}),messages:Object.fromEntries(Object.entries(all.messages||{}).map(([id,v])=>[id,v.list]))};
+    }
+    return atomic(db,[ST_DATASETS,ST_MESSAGES],'readonly',(t,done,abort)=>{
+      const ds=t.objectStore(ST_DATASETS).getAll(),ms=t.objectStore(ST_MESSAGES).getAll();
+      let d,m;const finish=()=>{if(d&&m)done({datasets:d,messages:Object.fromEntries(m.map(x=>[x.dsId,x.list]))});};
+      read(ds,v=>{d=v;finish();},abort);read(ms,v=>{m=v;finish();},abort);
+    });
+  }
+  // Caller provides a fully validated, detached backup. Revalidate here as well for public entry.
+  async function restoreAll(json,mode){
+    if(demoOn())throw window.Demo.readOnlyError();
+    const j=await Backup.validate(json);
+    if(!['merge','replace'].includes(mode))throw Error('恢复模式不支持');
+    const db=await open();
+    const prepare=d=>d.type==='financial'?{...d,_insightRevision:fresh()}:d;
+    const result=replaced=>({datasets:j.datasets.length,messages:Object.keys(j.messages).length,replaced});
+    if(!db||useFallback){
+      if(j.datasets.some(d=>d.modeling))throw Error('降级存储不能恢复建模修订');
+      const old=ls();if(Object.values(old.datasets||{}).some(d=>d.modeling))throw Error('降级存储不能覆盖建模修订');
+      const all=mode==='replace'?{}:old;all.datasets=all.datasets||{};all.messages=all.messages||{};
+      const count=mode==='replace'?Object.keys(old.datasets||{}).length:0;
+      for(const d of j.datasets){all.datasets[d.id]=prepare(d);delete all.messages[d.id];}
+      for(const [id,list] of Object.entries(j.messages))all.messages[id]={list};
+      if(!lsSave(all))throw Error('恢复存储空间不足，未提交');
+      return result(count);
+    }
+    return atomic(db,[ST_DATASETS,ST_MESSAGES],'readwrite',(t,done,abort)=>{
+      const ds=t.objectStore(ST_DATASETS),ms=t.objectStore(ST_MESSAGES);
+      read(ds.getAllKeys(),keys=>{
+        if(mode==='replace'){ds.clear();ms.clear();}
+        for(const d of j.datasets){ds.put(prepare(d));ms.delete(d.id);}
+        for(const [id,list] of Object.entries(j.messages))ms.put({dsId:id,list});
+        done(result(mode==='replace'?keys.length:keys.filter(k=>j.datasets.some(d=>d.id===k)).length));
+      },abort);
     });
   }
 
@@ -129,20 +212,18 @@ window.Store = (function () {
     });
   }
 
-  function deleteDataset(id) {
-    if (demoOn()) return Promise.reject(window.Demo.readOnlyError());
-    return open().then(function (db) {
-      if (!db || useFallback) {
-        const all = ls();
-        if (all.datasets) delete all.datasets[id];
-        if (all.messages) delete all.messages[id];
-        lsSave(all);
-        return;
-      }
-      return Promise.all([
-        tx(ST_DATASETS, 'readwrite', function (s) { s.delete(id); }),
-        tx(ST_MESSAGES, 'readwrite', function (s) { s.delete(id); })
-      ]);
+  async function deleteDataset(id,opts={}) {
+    if(demoOn())throw window.Demo.readOnlyError();
+    const db=await open();
+    const check=current=>{if(current?.type==='financial'&&(!Object.prototype.hasOwnProperty.call(opts,'expectedRevision')||token(current)!==opts.expectedRevision))throw conflict();};
+    if(!db||useFallback){
+      const all=ls();check(all.datasets?.[id]);
+      if(all.datasets)delete all.datasets[id];if(all.messages)delete all.messages[id];
+      if(!lsSave(all))throw Error('删除失败');return;
+    }
+    return atomic(db,[ST_DATASETS,ST_MESSAGES],'readwrite',(t,done,abort)=>{
+      const ds=t.objectStore(ST_DATASETS);
+      read(ds.get(id),current=>{check(current);ds.delete(id);t.objectStore(ST_MESSAGES).delete(id);done();},abort);
     });
   }
 
@@ -168,11 +249,12 @@ window.Store = (function () {
       if (!db || useFallback) {
         const all = ls();
         all.messages = all.messages || {};
+        if(!all.datasets?.[dsId])throw conflict();
         all.messages[dsId] = { list: list };
         lsSave(all);
         return;
       }
-      return tx(ST_MESSAGES, 'readwrite', function (s) { s.put({ dsId: dsId, list: list }); });
+      return atomic(db,[ST_DATASETS,ST_MESSAGES],'readwrite',(t,done,abort)=>{read(t.objectStore(ST_DATASETS).get(dsId),d=>{if(!d)throw conflict();t.objectStore(ST_MESSAGES).put({dsId,list});done();},abort);});
     });
   }
 
@@ -204,6 +286,7 @@ window.Store = (function () {
 
   return {
     saveDataset: saveDataset,
+    saveModeling, exportState, restoreAll, token,
     listDatasets: listDatasets,
     getDataset: getDataset,
     deleteDataset: deleteDataset,

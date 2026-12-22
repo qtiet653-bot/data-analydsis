@@ -1,7 +1,7 @@
 /* demo.js — 只读演示模式
  *
  * 用法：
- *   1) 正常工作区里，更多菜单 →「导出演示包」，得到一份 JSON 快照（含数据集与问答历史）；
+ *   1) 正常工作区里，更多菜单 →「导出演示包」，得到一份 JSON 快照（仅所选数据集，不含问答历史和建模修订）；
  *   2) 把 JSON 放到项目 demo/ 目录，发布后分享 https://…/?demo=demo/演示包.json ；
  *   3) 打开该链接即进入只读演示：数据来自快照，写操作被拒绝，页面显示演示标记。
  *
@@ -59,7 +59,8 @@ window.Demo = (function () {
     msgMap = {};
     json.datasets.forEach(function (d) {
       if (!d || !d.id) return;
-      dsMap[d.id] = d;
+      const {modeling,_insightRevision,...publicData}=d;
+      dsMap[d.id] = publicData;
     });
     const m = json.messages || {};
     Object.keys(m).forEach(function (k) { msgMap[k] = m[k]; });
@@ -87,8 +88,8 @@ window.Demo = (function () {
 
   async function buildPack(titleText, ids) {
     let list = await Store.listDatasets();
-    if (Array.isArray(ids) && ids.length) {
-      const keep = {};
+    if (Array.isArray(ids)) {
+      const keep = Object.create(null);
       ids.forEach(function (id) { keep[id] = 1; });
       list = list.filter(function (d) { return keep[d.id]; });
     }
@@ -96,11 +97,35 @@ window.Demo = (function () {
     const messages = {};
     for (let i = 0; i < list.length; i++) {
       const d = list[i];
-      datasets.push(d);
-      try {
-        const m = await Store.getMessages(d.id);
-        if (m && m.length) messages[d.id] = m;
-      } catch (e) { /* 历史缺失不影响导出 */ }
+      const scalar=v=>v===null||['string','number','boolean'].includes(typeof v);
+      const pick=(o,keys)=>Object.fromEntries(keys.filter(k=>scalar(o?.[k])).map(k=>[k,o[k]]));
+      if(d.type==='financial'){
+        const out=pick(d,['id','name','type','createdAt','unit','scope','currency','sourceCode','industry']);
+        out.periods=(d.periods||[]).filter(scalar);
+        out.data={};out.rawMap={};out.cellMeta={};
+        const refs=new Map();
+        const sourceId=v=>{if(v==null)return null;if(!refs.has(v))refs.set(v,'source-'+(refs.size+1));return refs.get(v);};
+        const items=new Set([...(window.Fin?.ITEMS||[]).map(i=>i.key),'ebit','fcf']);
+        for(const k of Object.keys(d.data||{})){
+          if(items.size&&!items.has(k))continue;
+          out.data[k]=(d.data[k]||[]).map(v=>Number.isFinite(v)?v:null);
+          if(d.rawMap?.[k])out.rawMap[k]=d.rawMap[k].map(v=>v===true);
+          if(d.cellMeta?.[k])out.cellMeta[k]=d.cellMeta[k].map(c=>c?{...pick(c,['kind','coverage','signReversed','originalLabel','originalUnit','originalPeriod','statement','column','scope','currency','reason']),sourceId:sourceId(c.sourceId)}:null);
+        }
+        if(d.periodMeta)out.periodMeta=d.periodMeta.map(p=>pick(p,['fiscalYear','endDate','type','status','scope','currency','quarter']));
+        if(typeof d.source==='string')out.source=d.source;else out.source=pick(d.source,['kind','label']);
+        out.sources=(d.sources||[]).map(x=>({...pick(x,['reportYear','reportDate']),sourceId:sourceId(x.sourceId)}));
+        const ak=['horizon','growth','ebitMargin','taxRate','daRatio','capexRatio','nwcRatio','rf','erp','beta','kd','g','price','shares','wacc','useBorrowingsProxy'];
+        out.assumptions=pick(d.assumptions,ak);
+        out.assumptionMeta=Object.fromEntries(ak.filter(k=>d.assumptionMeta?.[k]).map(k=>[k,pick(d.assumptionMeta[k],['kind','value','basePeriod'])]));
+        out.marketMeta=Object.fromEntries(['price','shares'].filter(k=>d.marketMeta?.[k]).map(k=>[k,{...pick(d.marketMeta[k],['unit','asOf','observedAt']),sourceId:sourceId(d.marketMeta[k].sourceId)}]));
+        datasets.push(out);
+      }else{
+        const out=pick(d,['id','name','createdAt','rowCount']);
+        out.columns=(d.columns||[]).map(c=>pick(c,['key','name','type','precision','percent']));
+        out.rows=(d.rows||[]).map(row=>pick(row,out.columns.map(c=>c.name)));
+        datasets.push(out);
+      }
     }
     return {
       app: 'insight',

@@ -183,7 +183,7 @@ test('旧样例与旧合并 PDF 备份往返，保留 ID、假设及金额，不
     data:{dividends:[100],equity:[40]},rawMap:{dividends:[true],equity:[true]},assumptions:{taxRate:0}};
   const items = [sample,legacy,table(['长期借款',0],['短期借款',10])];
   const store = new Map(items.map(d=>[d.id,d]));
-  env.Store = {listDatasets:async()=>[...store.values()],getMessages:async()=>[],saveDataset:async d=>store.set(d.id,d)};
+  env.Store = {listDatasets:async()=>[...store.values()],getMessages:async()=>[],saveDataset:async d=>store.set(d.id,d),restoreAll:async j=>{for(const d of j.datasets)store.set(d.id,d);}};
   const original = await Backup.build();
   store.clear();
   await Backup.restore(Backup.parseText(JSON.stringify(original)),'merge');
