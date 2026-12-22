@@ -59,7 +59,11 @@ test('exact decimal share conversion; fractional shares are never rounded',()=>{
     assert.equal(F.annualShares(input),want);
 });
 test('review separates mechanical results from publication-ready output',()=>{
-  const positive=A.annual(contract({},[{...path,growth:.025}]));
+  // PR5.1 strengthens the previous gate: a bare numerical contract has no report scope.
+  const bare=A.annual(contract({},[{...path,growth:.025}]));
+  assert.equal(bare.publicationStatus,'review');assert.equal(bare.formalValuation,null);
+  assert.ok(bare.diagnostics.includes('REPORT_SCOPE_UNVERIFIED'));
+  const positive=F.dcfAnnual(simple(),{horizon:1,all:{...path,growth:.025},terminalGrowth:.025,wacc:.1});
   assert.equal(positive.publicationStatus,'ready');assert.equal(positive.formalValuation.ev,positive.ev);
   const negative=A.annual(contract({},[{...path,ebitMargin:-.3}]));
   assert.ok(negative.ok);assert.equal(negative.formalValuation,null);

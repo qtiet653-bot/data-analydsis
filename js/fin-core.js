@@ -6,6 +6,16 @@
   const finite=Number.isFinite;
   const invalid='unavailable';
   const fail=code=>({ok:false,level:invalid,publicationStatus:invalid,rows:[],diagnostics:[code]});
+  // The public annual-v1 JSON schema is closed, including nested records.
+  const exactRecord=(v,keys)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&
+    [Object.prototype,null].includes(Object.getPrototypeOf(v))&&
+    Reflect.ownKeys(v).length===keys.length&&keys.every(k=>{
+      const d=Object.getOwnPropertyDescriptor(v,k);return d&&d.enumerable&&'value' in d;
+    });
+  const baseKeys=['fiscalYear','currency','revenue','wacc','netDebt','shares','debtCoverage','proxyConfirmed'];
+  const inputKeys=['schemaVersion','engineVersion','base','years','terminalGrowth'];
+  const denseYears=v=>Array.isArray(v)&&Object.getPrototypeOf(v)===Array.prototype&&v.length>=1&&v.length<=10&&Reflect.ownKeys(v).length===v.length+1&&
+    Array.from({length:v.length},(_,i)=>Object.getOwnPropertyDescriptor(v,String(i))).every(d=>d&&d.enumerable&&'value' in d&&exactRecord(d.value,fields));
   const validYear=y=>y && fields.every(k=>finite(y[k])) && y.growth>-1 &&
     y.taxRate>=0 && y.taxRate<=1 && y.daRatio>=0 && y.capexRatio>=0;
 
@@ -37,10 +47,12 @@
     return {equityValue,perShare,level:perShare!==null?'perShare':equityValue!==null?'equityValue':'ev'};
   }
 
-  function annual(input) {
-    if (!input || input.schemaVersion!==1 || input.engineVersion!=='annual-v1') return fail('ENGINE_VERSION');
+  function calculate(input) {
+    if (!exactRecord(input,inputKeys)) return fail('INVALID_INPUT');
+    if (input.schemaVersion!==1 || input.engineVersion!=='annual-v1') return fail('ENGINE_VERSION');
     const {base:b,years,terminalGrowth:g}=input;
-    if (!b || !Number.isInteger(b.fiscalYear)||b.fiscalYear<1||b.fiscalYear>9989) return fail('BASE_PERIOD');
+    if (!exactRecord(b,baseKeys)||!denseYears(years)) return fail('INVALID_INPUT');
+    if (!Number.isInteger(b.fiscalYear)||b.fiscalYear<1||b.fiscalYear>9989) return fail('BASE_PERIOD');
     if (b.currency!=='CNY') return fail('CURRENCY');
     if (!['reportedTotal','borrowingsOnly','unknown'].includes(b.debtCoverage)||typeof b.proxyConfirmed!=='boolean'||
         (b.netDebt!==null&&!finite(b.netDebt)) ||
@@ -60,27 +72,85 @@
     if (Math.abs(years.at(-1).growth-g)>1e-12 ||
         (years.length>1&&fields.slice(1).some(k=>Math.abs(years.at(-1)[k]-years.at(-2)[k])>1e-12)))
       diagnostics.push('STEADY_STATE_UNVERIFIED');
-    const review=diagnostics.some(k=>k==='NONPOSITIVE_TERMINAL_FCFF'||k==='STEADY_STATE_UNVERIFIED'||k==='IMMEDIATE_TAX_SHIELD'||k==='BORROWINGS_PROXY');
+    const tvShare=result.ev>0&&finite(result.pvTv/result.ev)?result.pvTv/result.ev:null;
+    if (tvShare!==null&&tvShare>.7) diagnostics.push('TERMINAL_VALUE_DEPENDENCY');
     const values=bridge(result.ev,b.netDebt,b.shares);
-    const formalValuation=review?null:{ev:result.ev,equityValue:values.equityValue,perShare:values.perShare};
-    return {...result,...values,formalValuation,rows,engineVersion:'annual-v1',
+    return {...result,...values,rows,tvShare,engineVersion:'annual-v1',
       basePeriod:b.fiscalYear,currency:b.currency,baseRevenue:b.revenue,wacc:b.wacc,terminalGrowth:g,shares:b.shares,
-      debtCoverage:b.debtCoverage,netDebt:b.netDebt,diagnostics,publicationStatus:review?'review':'ready'};
+      debtCoverage:b.debtCoverage,netDebt:b.netDebt,diagnostics};
   }
 
-  function sensitivity(base,g,run) {
+  const reviewCodes=new Set(['NONPOSITIVE_TERMINAL_FCFF','STEADY_STATE_UNVERIFIED','IMMEDIATE_TAX_SHIELD',
+    'BORROWINGS_PROXY','REPORT_SCOPE_UNVERIFIED','REPORT_BASIS_CONFLICT']);
+  function publication(r,basis,warnings=[]) {
+    if (!r.ok) return r;
+    const diagnostics=[...new Set([...r.diagnostics,...warnings])];
+    if (!['consolidated','parent'].includes(basis?.scope)) diagnostics.push('REPORT_SCOPE_UNVERIFIED');
+    const review=diagnostics.some(k=>reviewCodes.has(k));
+    return {...r,diagnostics:[...new Set(diagnostics)],scope:basis?.scope??'unknown',
+      publicationStatus:review?'review':'ready',
+      formalValuation:review?null:{ev:r.ev,equityValue:r.equityValue,perShare:r.perShare}};
+  }
+  // Bare schema inputs support numerical verification, not formal report provenance.
+  function annual(input) {return publication(calculate(input),null);}
+
+  // Adapter context is separate from the closed annual-v1 numerical request.
+  // JSON-safe context is detached so freezing a result never freezes the source model.
+  const clone=v=>JSON.parse(JSON.stringify(v));
+  function freeze(v) {
+    if (v&&typeof v==='object'&&!Object.isFrozen(v)) {
+      Object.values(v).forEach(freeze);Object.freeze(v);
+    }
+    return v;
+  }
+  function evaluatePrepared(prepared,input=prepared.input,snapshotId=null) {
+    const basis=clone(prepared.basis), price=prepared.price;
+    const r=publication(calculate(input),basis,prepared.warnings);
+    const upside=r.ok&&r.perShare!==null&&price!==null?r.perShare/price-1:null;
+    return freeze({...r,input:clone(input),basis,price,upside:finite(upside)?upside:null,
+      scope:basis.scope,snapshotId,assumedYearEnd:prepared.assumedYearEnd,waccSource:prepared.waccSource,
+      capitalTaxRate:prepared.capitalTaxRate,capitalTaxUsed:prepared.capitalTaxUsed});
+  }
+  function sensitivity(base,g,run,includeStatus=false) {
     if (!base.ok) return null;
     const shifts=[-.01,-.005,0,.005,.01],waccs=shifts.map(x=>base.wacc+x),gs=shifts.map(x=>g+x);
-    const metric=base.level,matrix=waccs.map(w=>gs.map(g=>{
-      const r=run(w,g);return r.ok&&finite(r[metric])?r[metric]:null;
-    }));
-    return matrix.some(r=>r.some(finite))?{waccs,gs,matrix,baseRow:2,baseCol:2,metric,basePeriod:base.basePeriod}:null;
+    const metric=base.level,statuses=[];
+    const matrix=waccs.map((w,i)=>{statuses[i]=[];return gs.map(g=>{
+      const r=run(w,g),v=r.ok&&finite(r[metric])?r[metric]:null;
+      statuses[i].push(v===null?'unavailable':r.publicationStatus??'unavailable');return v;
+    });});
+    return matrix.some(r=>r.some(finite))?{waccs,gs,matrix,baseRow:2,baseCol:2,metric,basePeriod:base.basePeriod,
+      ...(includeStatus?{publicationMatrix:statuses}:{})}:null;
   }
 
+  // Only paths created together from the SAME prepared input can be compared.
+  // WeakMap identity cannot be manufactured by spreading a result or copying a snapshotId.
+  // JSON results remain inspectable; to compare again, restore and replay their snapshot.
+  const pathIdentity=new WeakMap();
+  function scenarioPaths(prepared,changes,snapshotId) {
+    const group={};
+    const {input}=prepared;
+    const run=(role,growthBp,marginBp)=>{
+      const r=evaluatePrepared(prepared,{...input,years:input.years.map(y=>({
+        ...y,growth:y.growth+growthBp/10000,ebitMargin:y.ebitMargin+marginBp/10000
+      }))},snapshotId);
+      pathIdentity.set(r,{group,role,snapshotId});return r;
+    };
+    const baseline=run('baseline',0,0),growth=run('growth',changes.growthBp,0),margin=run('margin',0,changes.marginBp);
+    const result=run('joint',changes.growthBp,changes.marginBp);
+    return {baseline,growth,margin,result};
+  }
+  function sameRun(group,roles) {
+    const first=pathIdentity.get(group[0]);
+    return !!first&&typeof first.snapshotId==='string'&&first.snapshotId.length>0&&group.every((r,i)=>{
+      const p=pathIdentity.get(r);return p&&p.group===first.group&&p.snapshotId===first.snapshotId&&(!roles||p.role===roles[i]);
+    });
+  }
   function attribute(base,a,b,joint) {
     const group=[base,a,b,joint];
     if (!group.every(x=>x?.ok)) return {ok:false,reason:'PATH_UNAVAILABLE'};
-    const same=['engineVersion','basePeriod','currency','baseRevenue','wacc','terminalGrowth','netDebt','shares','debtCoverage'];
+    if (!sameRun(group,['baseline','growth','margin','joint'])) return {ok:false,reason:'BASIS_MISMATCH'};
+    const same=['snapshotId','scope','engineVersion','basePeriod','currency','baseRevenue','wacc','terminalGrowth','netDebt','shares','debtCoverage'];
     if (!group.every(x=>same.every(k=>x[k]===base[k])&&x.rows.length===base.rows.length)) return {ok:false,reason:'BASIS_MISMATCH'};
     const metric=levels.find(k=>group.every(x=>finite(x[k])));
     if (!metric) return {ok:false,reason:'NO_COMMON_LEVEL'};
@@ -90,7 +160,7 @@
       publicationStatus:group.every(x=>x.publicationStatus==='ready')?'ready':'review'}:{ok:false,reason:'OVERFLOW'};
   }
   function cashFlowBridge(base,next) {
-    if (!base?.ok||!next?.ok||base.basePeriod!==next.basePeriod||base.baseRevenue!==next.baseRevenue||
+    if (!base?.ok||!next?.ok||!sameRun([base,next])||pathIdentity.get(base).role!=='baseline'||base.basePeriod!==next.basePeriod||base.baseRevenue!==next.baseRevenue||
         base.currency!==next.currency||base.rows.length!==next.rows.length) return null;
     const rows=base.rows.map((a,i)=>{
       const b=next.rows[i];
@@ -98,6 +168,6 @@
     });
     return rows.every(r=>Object.values(r).every(finite))?rows:null;
   }
-  root.FinCore=Object.freeze({fields,project,bridge,annual,sensitivity,attribute,cashFlowBridge});
+  root.FinCore=Object.freeze({fields,project,bridge,annual,evaluatePrepared,scenarioPaths,sensitivity,attribute,cashFlowBridge});
   if (typeof module==='object' && module.exports) module.exports=root.FinCore;
 })(globalThis);
