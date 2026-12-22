@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 global.window=global;
-for(const f of ['data','fin','bench','fin-snapshot','scenario'])require('../js/'+f+'.js');
+for(const f of ['data','fin-core','fin','bench','fin-snapshot','scenario'])require('../js/'+f+'.js');
 const F=Fin,S=FinSnapshot,C=FinScenario;
 const golden=require('./fixtures/pr4-reference.json');
 const clone=x=>JSON.parse(JSON.stringify(x));

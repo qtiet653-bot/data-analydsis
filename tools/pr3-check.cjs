@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 function runtime(extra={}){
  const env=vm.createContext(extra);env.window=env;
- for(const f of ['data','fin','bench','peer','calcdoc','export','backup','fin-ui'])
+ for(const f of ['data','fin-core','fin','bench','peer','calcdoc','export','backup','fin-ui'])
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',f+'.js'),'utf8'),env);
  return env;
 }
