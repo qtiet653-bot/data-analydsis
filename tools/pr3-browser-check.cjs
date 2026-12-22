@@ -67,9 +67,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs/promises');
   assert.doesNotMatch(afterDoc,/\b(?:NaN|Infinity)\b/);
   assert.match(after,/基准实际年度,2024/);
   const restored=await page.evaluate(async()=>{
-   const m=FinUI.current();await Store.saveDataset(m);
+   FinUI.cancelPending();const m=FinUI.current();await Store.saveDataset(m,{existing:true});
    const packed=Backup.parseText(JSON.stringify(await Backup.build()));
-   await Store.deleteDataset(m.id);await Backup.restore(packed,'merge');
+   await Store.deleteDataset(m.id,{expectedRevision:Store.token(m)});await Backup.restore(packed,'merge');
    const recovered=await Store.getDataset(m.id);
    return JSON.stringify(recovered.cellMeta)===JSON.stringify(m.cellMeta)&&
     JSON.stringify(Fin.computeRatios(recovered))===JSON.stringify(Fin.computeRatios(m))&&

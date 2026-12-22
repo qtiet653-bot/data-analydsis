@@ -10,7 +10,8 @@ window.Backup = (function () {
   'use strict';
 
   const MARK = 'insight-backup';
-  const VERSION = 1;
+  const VERSION = 2;
+  const MAX_BYTES=128*1024*1024;
 
   function two(n) { return n < 10 ? '0' + n : String(n); }
 
@@ -21,15 +22,13 @@ window.Backup = (function () {
 
   /** 汇总当前浏览器里的全部数据 */
   async function build() {
-    const datasets = await Store.listDatasets();
-    const messages = {};
-    let msgCount = 0;
-    for (let i = 0; i < datasets.length; i++) {
-      const list = await Store.getMessages(datasets[i].id);
-      if (list && list.length) {
-        messages[datasets[i].id] = list;
-        msgCount += list.length;
-      }
+    const state=Store.exportState?await Store.exportState():null;
+    const datasets=state?state.datasets:await Store.listDatasets();
+    const messages=Object.create(null);
+    let msgCount=0;
+    for(const d of datasets){
+      const list=state?state.messages[d.id]:await Store.getMessages(d.id);
+      if(list&&list.length){messages[d.id]=list;msgCount+=list.length;}
     }
     return {
       app: MARK,
@@ -46,70 +45,61 @@ window.Backup = (function () {
     };
   }
 
-  function sizeOf(json) { return new Blob([JSON.stringify(json)]).size; }
+  function byteSize(text){return typeof Blob==='function'?new Blob([text]).size:encodeURIComponent(text).replace(/%[0-9A-F]{2}/g,'x').length;}
+  function sizeOf(json) { return byteSize(JSON.stringify(json)); }
 
   /** 解析并校验备份文件内容；给出明确、可操作的错误信息 */
   function parseText(text) {
+    if(typeof text!=='string'||byteSize(text)>MAX_BYTES)throw Error('备份文件超过 128 MiB');
     let json;
-    try { json = JSON.parse(String(text).replace(/^\ufeff/, '')); }
-    catch (e) { throw new Error('文件不是合法的 JSON，无法读取'); }
-
-    if (json && json.app === 'insight') {
-      throw new Error('这是只读演示包，不是备份文件。演示包只包含导出时选中的数据，不能用来恢复；请选择用「备份与恢复」导出的备份文件。');
-    }
-    if (!json || json.app !== MARK || !Array.isArray(json.datasets)) {
-      throw new Error('不是 Insight 的备份文件（缺少 app / datasets 字段）');
-    }
-    if (typeof json.version !== 'number' || json.version > VERSION) {
-      throw new Error('备份文件版本（' + json.version + '）高于当前程序支持的版本（' + VERSION + '），请先升级程序');
-    }
-
-    const bad = [];
-    const datasets = json.datasets.filter(function (d) {
-      if (!d || typeof d.id !== 'string' || !d.id || typeof d.name !== 'string') { bad.push('数据集缺少 id 或名称'); return false; }
-      if (d.type !== 'financial' && !Array.isArray(d.rows)) { bad.push('「' + d.name + '」没有数据行'); return false; }
-      return true;
-    }).map(d => window.Fin ? Fin.withProvenance(d) : d);
-    if (!datasets.length) throw new Error('备份文件里没有可恢复的数据集');
-
-    const messages = {};
-    const rawMsg = json.messages || {};
-    Object.keys(rawMsg).forEach(function (id) {
-      if (Array.isArray(rawMsg[id])) messages[id] = rawMsg[id];
-    });
-
-    return {
-      app: MARK, version: json.version, createdAt: json.createdAt || null,
-      datasets: datasets, messages: messages,
-      skipped: bad
-    };
+    try{json=JSON.parse(text.replace(/^\ufeff/,''));}catch(e){throw Error('文件不是合法的 JSON，无法读取');}
+    return structure(json);
   }
-
-  /**
-   * 写回本机浏览器
-   * @param {object} json  parseText 的返回值
-   * @param {'merge'|'replace'} mode  merge=按 id 覆盖同名，其余保留；replace=先清空现有数据
-   */
-  async function restore(json, mode) {
-    if (window.Demo && window.Demo.enabled()) throw window.Demo.readOnlyError();
-
-    let replaced = 0;
-    if (mode === 'replace') {
-      const existing = await Store.listDatasets();
-      for (let i = 0; i < existing.length; i++) {
-        await Store.deleteDataset(existing[i].id);
-        replaced++;
-      }
+  function structure(json){
+    if(json?.app==='insight')throw Error('这是只读演示包，不是完整备份文件');
+    if(!json||json.app!==MARK||!Array.isArray(json.datasets)||![1,2].includes(json.version))throw Error('备份格式或版本不支持');
+    const safeId=id=>typeof id==='string'&&id.length>0&&id.length<=200&&!['__proto__','constructor','prototype'].includes(id);
+    const ids=new Set();
+    const finiteTree=(v,depth=0)=>{
+      if(depth>80)throw Error('备份层级过深');
+      if(typeof v==='number'&&!Number.isFinite(v))throw Error('备份含非有限数');
+      if(v&&typeof v==='object')Object.values(v).forEach(x=>finiteTree(x,depth+1));
+    };
+    finiteTree(json);
+    if(sizeOf(json)>MAX_BYTES)throw Error('备份文件超过 128 MiB');
+    const datasets=json.datasets.map(d=>{
+      if(!d||!safeId(d.id)||ids.has(d.id)||typeof d.name!=='string')throw Error('数据集 ID 重复或名称无效');
+      ids.add(d.id);
+      if(d.type==='financial'){
+        if(!Array.isArray(d.periods)||!d.data||typeof d.data!=='object')throw Error('财务模型结构无效');
+      }else if(!Array.isArray(d.rows)||!Array.isArray(d.columns))throw Error('表格数据集结构无效');
+      if(Object.prototype.hasOwnProperty.call(d,'modeling')&&(json.version!==2||d.type!=='financial'||!d.modeling))throw Error('建模区与备份版本不一致');
+      return window.Fin?Fin.withProvenance(d):d;
+    });
+    const raw=json.messages??{};
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('问答区结构无效');
+    const messages=Object.create(null);
+    for(const [id,list] of Object.entries(raw)){
+      if(!ids.has(id)||!Array.isArray(list))throw Error('问答区引用无效');
+      messages[id]=list;
     }
-
-    for (let i = 0; i < json.datasets.length; i++) {
-      await Store.saveDataset(json.datasets[i]);
+    return {app:MARK,version:json.version,createdAt:json.createdAt||null,datasets,messages,skipped:[]};
+  }
+  async function validate(json){
+    // Validate finite numbers before serializing; detach inputs before any await.
+    const j=structure(json);
+    const detached=JSON.parse(JSON.stringify(j));
+    for(const d of detached.datasets)if(d.modeling){
+      if(!window.Modeling)throw Error('缺少建模版本验证器');
+      await Modeling.validate(d.modeling,d.id);
     }
-    const ids = Object.keys(json.messages);
-    for (let i = 0; i < ids.length; i++) {
-      await Store.saveMessages(ids[i], json.messages[ids[i]]);
-    }
-    return { datasets: json.datasets.length, messages: ids.length, replaced: replaced };
+    return detached;
+  }
+  async function restore(json,mode){
+    if(window.Demo&&Demo.enabled())throw Demo.readOnlyError();
+    const j=await validate(json);
+    if(!Store.restoreAll)throw Error('缺少事务恢复接口');
+    return Store.restoreAll(j,mode);
   }
 
   return {
@@ -117,6 +107,7 @@ window.Backup = (function () {
     VERSION: VERSION,
     build: build,
     parseText: parseText,
+    validate,
     restore: restore,
     stamp: stamp,
     sizeOf: sizeOf

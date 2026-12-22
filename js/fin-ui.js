@@ -87,11 +87,17 @@ window.FinUI = (function () {
     }
   }
 
+  function canLeave() { return !window.ModelingUI || ModelingUI.canLeave(); }
+  function cancelPending(){clearTimeout(saveTimer);saveTimer=null;}
+  function leave() { cancelPending(); if(window.ModelingUI)ModelingUI.clear(); }
   function show(m) {
+    if(!canLeave())return false;
+    leave();
     model = F.withProvenance(m);
     analysis = F.analyze(model);
     tab = 'overview';
     render();
+    return true;
   }
 
   function current() { return model; }
@@ -691,15 +697,28 @@ window.FinUI = (function () {
     { key: 'profile', label: '经营画像' },
     { key: 'peers', label: '行业对比' },
     { key: 'ratios', label: '财务比率' },
+    { key: 'modeling', label: '情景建模' },
     { key: 'valuation', label: '估值' },
     { key: 'report', label: '分析报告' }
   ];
 
   function tabBar() {
-    return h('div', { class: 'fin-tabs' }, TABS.map(function (t) {
+    return h('div', { class: 'fin-tabs' }, TABS.filter(t=>t.key!=='modeling'||window.ModelingUI).map(function (t) {
       return h('button', {
         class: 'fin-tab' + (tab === t.key ? ' active' : ''),
-        onClick: function () { tab = t.key; render(); }
+        onClick: async function () {
+          if(tab===t.key)return;
+          if(tab==='modeling'){if(!canLeave())return;ModelingUI.clear();}
+          if(t.key==='modeling'){
+            const target=model,prev=tab;
+            try{
+              if(saveTimer){clearTimeout(saveTimer);saveTimer=null;await save(target);}
+              else if(writeQueues.has(target))await writeQueues.get(target);
+            }catch(e){return;}
+            if(model!==target||tab!==prev)return;
+          }
+          tab=t.key;render();
+        }
       }, t.label);
     }));
   }
@@ -710,7 +729,10 @@ window.FinUI = (function () {
     else if (tab === 'profile') box.appendChild(profileTab());
     else if (tab === 'peers') box.appendChild(peersTab());
     else if (tab === 'ratios') box.appendChild(ratiosTab());
-    else if (tab === 'valuation') box.appendChild(valuationTab());
+    else if (tab === 'modeling'&&window.ModelingUI) {
+      const work=h('div');box.appendChild(work);
+      ModelingUI.mount(work,model,{analysis,toast,onSaved:()=>hooks.onChange?.(),onReload:latest=>{model=F.withProvenance(latest);analysis=F.analyze(model);}});
+    } else if (tab === 'valuation') box.appendChild(valuationTab());
     else box.appendChild(reportTab());
     return box;
   }
@@ -1790,7 +1812,7 @@ window.FinUI = (function () {
               closeModal();
               analysis = F.analyze(model);
               render();
-              save(model);
+              save(model).catch(()=>{});
               toast('已导入 ' + r.peers.length + ' 家同业数据' + (r.warnings.length ? '（' + r.warnings.length + ' 条提示）' : ''));
             }
           })
@@ -1812,7 +1834,7 @@ window.FinUI = (function () {
     if (!model.peerSet.length) { model.peerSet = null; model.peerMeta = null; }
     analysis = F.analyze(model);
     render();
-    save(model).then(function () { toast('已删除「' + name + '」'); });
+    save(model).then(function () { toast('已删除「' + name + '」'); }).catch(()=>{});
   }
 
   function peerInput(kind, value) {
@@ -1889,7 +1911,7 @@ window.FinUI = (function () {
               closeModal();
               analysis = F.analyze(model);
               render();
-              save(model);
+              save(model).catch(()=>{});
               toast('已保存 ' + r.peers.length + ' 家同业数据' + (r.warnings.length ? '（' + r.warnings.length + ' 条提示）' : ''));
             }
           })
@@ -2342,6 +2364,7 @@ window.FinUI = (function () {
   }
 
   function openImport() {
+    if(!canLeave())return;
     const nameInput = h('input', { type: 'text', placeholder: '例如：某某股份 2025 年报', value: '' });
     const unitSel = h('select', null, ['万元', '元', '千元', '亿元'].map(function (u) {
       return h('option', { value: u, text: u });
@@ -2383,7 +2406,7 @@ window.FinUI = (function () {
             show(res.model);
             if (res.warnings.length) toast('已导入，但有 ' + res.warnings.length + ' 条提示', true);
             else toast('已导入「' + name + '」，共 ' + res.model.periods.length + ' 个期间');
-          });
+          }).catch(e=>toast(e.message,true));
         } catch (e) {
           err.textContent = e.message || '解析失败';
         }
@@ -2448,22 +2471,36 @@ window.FinUI = (function () {
 
   /* ================= 持久化 ================= */
 
-  async function save(m) {
-    m.type = 'financial';
-    await S.saveDataset(m);
-    if (hooks.onChange) hooks.onChange();
-    return m;
+  const writeQueues=new WeakMap();
+  function save(m) {
+    m.type='financial';
+    const existing=m===model, incoming=JSON.parse(JSON.stringify(m));
+    const earlier=writeQueues.get(m)||Promise.resolve();
+    const pending=earlier.then(async()=>{
+      if(S.token)incoming._insightRevision=S.token(m);
+      // A newly created financial dataset must not be mistaken for an existing one.
+      if(!existing&&incoming._insightRevision===null)delete incoming._insightRevision;
+      const row=await S.saveDataset(incoming,{existing});
+      if(row?._insightRevision)m._insightRevision=row._insightRevision;
+      if(row?.modeling)m.modeling=row.modeling;
+      if(hooks.onChange)hooks.onChange();
+      return m;
+    });
+    writeQueues.set(m,pending);
+    pending.catch(e=>toast('保存失败：'+e.message,true)).finally(()=>{if(writeQueues.get(m)===pending)writeQueues.delete(m);});
+    return pending;
   }
-
   function scheduleSave() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(function () {
-      if (!model) return;
-      save(model).then(function () { if (hooks.onChange) hooks.onChange(); });
-    }, 700);
+    const target=model;
+    saveTimer=setTimeout(function(){
+      saveTimer=null;
+      if(target===model)save(target).catch(()=>{});
+    },700);
   }
 
   function rename() {
+    if(!canLeave())return;
     const input = h('input', { type: 'text', value: model.name });
     const err = h('div', { class: 'err' });
     openModal(h('div', { class: 'modal' }, [
@@ -2483,7 +2520,7 @@ window.FinUI = (function () {
             const v = input.value.trim();
             if (!v) { err.textContent = '名称不能为空'; return; }
             model.name = v;
-            await save(model);
+            try{await save(model);}catch(e){err.textContent=e.message;return;}
             closeModal();
             render();
           }
@@ -2494,9 +2531,11 @@ window.FinUI = (function () {
   }
 
   function remove() {
+    if(!canLeave())return;
+    const target=model;
     openModal(h('div', { class: 'modal' }, [
       h('div', { class: 'modal-head' }, [
-        h('div', null, [h('h3', { text: '删除财务模型' }), h('p', { text: '「' + model.name + '」及其假设将被删除' })]),
+        h('div', null, [h('h3', { text: '删除财务模型' }), h('p', { text: '「' + model.name + '」及其假设、'+(model.modeling?.scenarios.length||0)+' 个修订与 '+(model.modeling?.snapshots.length||0)+' 个冻结基准将被删除' })]),
         h('button', {
           class: 'icon-btn', onClick: closeModal,
           html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'
@@ -2509,8 +2548,8 @@ window.FinUI = (function () {
           class: 'btn-solid', text: '确认删除',
           style: { background: 'linear-gradient(180deg,#F2555A,#E23B41)' },
           onClick: async function () {
-            await S.deleteDataset(model.id);
-            closeModal();
+            try{await S.deleteDataset(target.id,{expectedRevision:S.token?S.token(target):null});}catch(e){toast(e.message,true);return;}
+            leave();closeModal();
             model = null;
             analysis = null;
             if (hooks.onChange) hooks.onChange();
@@ -2526,7 +2565,7 @@ window.FinUI = (function () {
     show: show,
     render: render,
     openImport: openImport,
-    renderEmpty: function () { model = null; analysis = null; render(); },
-    current: current
+    renderEmpty: function () { if(!canLeave())return;leave();model = null; analysis = null; render(); },
+    current: current, canLeave, leave, cancelPending
   };
 })();

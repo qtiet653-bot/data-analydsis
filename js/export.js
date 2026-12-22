@@ -219,7 +219,14 @@ window.Export = (function () {
     return html;
   }
 
+  function scenario(filename,content,ext) {
+    if(!['csv','md','json'].includes(ext))return false;
+    const mime={csv:'text/csv',md:'text/markdown',json:'application/json'}[ext];
+    return save(safeName(filename)+'.'+ext,content,mime,ext==='csv');
+  }
+
   return {
+    scenario,
     toCSV: toCSV,
     csv: csv,
     text: text,

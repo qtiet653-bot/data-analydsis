@@ -150,6 +150,7 @@
 
   function switchMode(mode) {
     if (state.mode === mode) return;
+    if(state.mode==='fin'&&window.FinUI){if(!FinUI.canLeave())return;FinUI.leave();}
     state.mode = mode;
     Array.prototype.forEach.call($('modeSwitch').querySelectorAll('.mode-btn'), function (b) {
       b.classList.toggle('active', b.getAttribute('data-mode') === mode);
@@ -170,12 +171,15 @@
     }
   }
 
+  let finOpenSeq=0;
   async function openFinModel(id) {
+    const seq=++finOpenSeq;
     const m = await S.getDataset(id);
+    if(seq!==finOpenSeq||state.mode!=='fin')return;
     if (!m) { toast('财务模型不存在，可能已被删除', true); return; }
+    if(window.FinUI&&!FinUI.show(m))return;
     state.finId = id;
     renderSidebar();
-    if (window.FinUI) FinUI.show(m);
   }
 
   async function selectDataset(id) {
@@ -241,9 +245,8 @@
         const res = Fin.parseTable(name, matrix, { unit: '元', source: { kind: 'table', label: '表格导入后按财务报表解析', detail: '数值按「元」读取' } });
         await S.saveDataset(res.model);
         await refreshList();
-        state.finId = res.model.id;
         switchMode('fin');
-        FinUI.show(res.model);
+        if(FinUI.show(res.model)){state.finId=res.model.id;finOpenSeq++;renderSidebar();}
         toast('已按财务报表解析：' + res.model.periods.length + ' 个期间、' + Object.keys(res.model.data).length + ' 个科目');
         return;
       }
@@ -1088,7 +1091,7 @@
       h('div', { class: 'modal-head' }, [
         h('div', null, [
           h('h3', { text: '导出演示包' }),
-          h('p', { text: '生成一份只读 JSON 快照，用于对外演示；不包含任何本机其他内容' })
+          h('p', { text: '生成只读 JSON 快照，仅包含所选数据集；不含建模修订、历史问题和凭据字段' })
         ]),
         h('button', { class: 'icon-btn', text: '关闭', onClick: closeModal })
       ]),
@@ -1149,7 +1152,8 @@
       fileInput.value = '';
       if (!f) return;
       try {
-        pending = Backup.parseText(await f.text());
+        if(f.size>128*1024*1024)throw Error('备份文件超过 128 MiB');
+        pending = await Backup.validate(Backup.parseText(await f.text()));
         const when = pending.createdAt ? new Date(pending.createdAt).toLocaleString('zh-CN') : '未知时间';
         summaryBox.appendChild(h('p', { style: NOTE_STYLE },
           '备份文件：' + pending.datasets.length + ' 个数据集 · ' + Object.keys(pending.messages).length + ' 组问答记录 · 备份于 ' + when +
@@ -1161,7 +1165,9 @@
     });
 
     const refreshAll = async function (r) {
+      if(window.FinUI)FinUI.leave();
       await loadWorkspace();
+      if(state.mode==='fin'){if(state.finList.length)await openFinModel(state.finList.some(x=>x.id===state.finId)?state.finId:state.finList[0].id);else FinUI.renderEmpty();}
       toast('恢复完成：' + r.datasets + ' 个数据集' + (r.replaced ? '（已替换原有 ' + r.replaced + ' 个）' : '') + '，' + r.messages + ' 组问答记录');
       closeModal();
     };
@@ -1169,6 +1175,9 @@
     const mergeBtn = h('button', { class: 'btn-solid', text: '合并恢复（推荐）' });
     mergeBtn.addEventListener('click', async function () {
       err.textContent = '';
+      if(window.FinUI&&!FinUI.canLeave())return;
+      if(!confirm('合并会覆盖同 ID 项目的原有内容（包括建模修订）。建议先导出完整备份。确认继续？'))return;
+      if(window.FinUI)FinUI.cancelPending();
       mergeBtn.disabled = true;
       try { await refreshAll(await Backup.restore(pending, 'merge')); }
       catch (e) { err.textContent = e.message || '恢复失败'; }
@@ -1227,7 +1236,7 @@
       h('div', { class: 'modal-head' }, [
         h('div', null, [
           h('h3', { text: '确认清空现有数据？' }),
-          h('p', { text: '此操作会先删除本机现有数据，再写入备份内容' })
+          h('p', { text: '校验备份后，在同一事务内替换现有数据' })
         ]),
         h('button', { class: 'icon-btn', title: '取消', onClick: closeModal }, '取消')
       ]),
@@ -1249,12 +1258,16 @@
               btn.disabled = true;
               try {
                 // 先留后路：把现有数据导出成备份，再执行清空
+                if(window.FinUI&&!FinUI.canLeave()){btn.disabled=false;return;}
+                if(window.FinUI)FinUI.cancelPending();
                 const safety = await Backup.build();
                 if (safety.datasets.length) {
-                  Export.text('Insight-清空前自动备份-' + Backup.stamp(), JSON.stringify(safety), 'json', 'application/json');
+                  if(!Export.text('Insight-清空前自动备份-' + Backup.stamp(), JSON.stringify(safety), 'json', 'application/json'))throw Error('自动备份导出失败，恢复已取消');
                 }
                 const r = await Backup.restore(pending, 'replace');
+                if(window.FinUI)FinUI.leave();
                 await loadWorkspace();
+                if(state.mode==='fin'){if(state.finList.length)await openFinModel(state.finList.some(x=>x.id===state.finId)?state.finId:state.finList[0].id);else FinUI.renderEmpty();}
                 closeModal();
                 toast('恢复完成：已替换 ' + r.replaced + ' 个、写入 ' + r.datasets + ' 个数据集；清空前的数据已自动另存为备份');
               } catch (e) { err.textContent = e.message || '恢复失败'; }
@@ -1277,7 +1290,7 @@
       ]),
       h('div', { class: 'modal-body' }, [
         h('p', { style: { fontSize: '13px', lineHeight: '1.8', color: 'var(--text-2)' } },
-          '演示包由本地版「更多 → 打包为演示」导出，只包含你主动选中的数据集与问答记录，不包含其他本机数据。'),
+          '演示包由本地版「更多 → 打包为演示」导出，只包含你主动选中的数据集，不包含建模修订和问答记录。'),
         h('p', { style: { fontSize: '13px', lineHeight: '1.8', color: 'var(--text-2)', marginTop: '8px' } },
           '需要完整功能（导入、抓取、编辑）时，请打开本地版：双击「启动应用.bat」，或在项目目录执行 node server.js。')
       ])
@@ -1334,17 +1347,15 @@
           const res = Fin.parseTable(name, matrix, { unit: u, source: { kind: 'table', label: '表格文件导入', detail: '文件：' + name } });
           await S.saveDataset(res.model);
           await refreshList();
-          state.finId = res.model.id;
           switchMode('fin');
-          FinUI.show(res.model);
+          if(FinUI.show(res.model)){state.finId=res.model.id;finOpenSeq++;renderSidebar();}
           toast('已按财务报表解析：' + res.model.periods.length + ' 个期间、' + Object.keys(res.model.data).length + ' 个科目');
         },
         createFinancialModel: async function (model, built) {
           await S.saveDataset(model);
           await refreshList();
-          state.finId = model.id;
           switchMode('fin');
-          FinUI.show(model);
+          if(FinUI.show(model)){state.finId=model.id;finOpenSeq++;renderSidebar();}
           toast(built && built.merged
             ? '已合并 ' + (built.sources || 0) + ' 份年报：' + model.periods.length + ' 个期间 · ' + Object.keys(model.data).length + ' 个科目'
             : '已导入「' + model.name + '」：' + model.periods.length + ' 个期间');
