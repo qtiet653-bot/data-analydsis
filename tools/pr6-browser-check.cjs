@@ -67,7 +67,9 @@ const url=process.env.INSIGHT_LOCAL_URL||'http://127.0.0.1:8931/index.html';
     await btn(root,'复制为草稿').click();await field(root,'情景名称').fill('A2');await field(root,'假设理由').fill('复制修订');
     await field(root,'营收增速 第2年').fill('');await trial(root);
     const copyJSON=JSON.parse(await download(root,'导出 JSON'));
-    assert.equal(copyJSON.revision.result.run.result.rows[1].assumptions.growth,.03);
+    const copiedGrowth=copyJSON.revision.result.run.result.rows[1].assumptions.growth;
+    // 5% - 200bp is 3%; IEEE-754 may represent it as 0.030000000000000002.
+    assert.ok(Number.isFinite(copiedGrowth)&&Math.abs(copiedGrowth-.03)<=1e-12,'Expected inherited second-year growth of 3%');
     // Inject real browser transaction failure at put; no localStorage downgrade, draft retained.
     await page.evaluate(()=>{const put=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(...args){IDBObjectStore.prototype.put=put;throw new DOMException('模拟配额不足','QuotaExceededError');};});
     await btn(root,'保存新修订').click();await root.locator('[data-mw-status]').filter({hasText:'模拟配额不足'}).waitFor();
