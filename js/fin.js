@@ -776,32 +776,12 @@ window.Fin = (function () {
     if (w.wacc===null) return fail('WACC_UNKNOWN','资本结构不可核验，请明确填写 WACC');
     if (!Number.isFinite(w.wacc)||w.wacc<=0||w.wacc<=a.g) return fail('WACC_BOUNDARY','WACC 必须为正且高于永续增长率');
     const horizon=a.horizon;
-    const rows = [];
-    let rev = rev0, prevRev = rev0;
-    const nwcBase = nwcOf(model, i);
-    for (let t = 1; t <= horizon; t++) {
-      rev = rev * (1 + a.growth);
-      const ebit = rev * a.ebitMargin;
-      const nopat = ebit * (1 - a.taxRate);
-      const da = rev * a.daRatio;
-      const capex = rev * a.capexRatio;
-      const dnwc = (rev - prevRev) * a.nwcRatio;
-      const fcff = nopat + da - capex - dnwc;
-      const df = 1 / Math.pow(1 + w.wacc, t);
-      rows.push({ year: t, revenue: rev, ebit: ebit, nopat: nopat, da: da, capex: capex, dnwc: dnwc, fcff: fcff, pv: fcff * df });
-      prevRev = rev;
-    }
-
-
-    const fcffN=rows[rows.length-1].fcff, g=a.g;
-    const tv=fcffN*(1+g)/(w.wacc-g);
-    const pvTv=tv/Math.pow(1+w.wacc,horizon);
-    const pvFcff=rows.reduce((sum,row)=>sum+row.pv,0),ev=pvFcff+pvTv;
-    if (![tv,pvTv,pvFcff,ev].every(Number.isFinite)||rows.some(row=>Object.values(row).some(v=>!Number.isFinite(v))))
-      return fail('OVERFLOW','预测数值超出有效范围');
+    const core=globalThis.FinCore;
+    const projected=core.project(rev0,Array(horizon).fill(a),w.wacc,a.g);
+    if (!projected.ok) return fail(projected.diagnostics[0],'预测数值超出有效范围');
+    const {rows,tv,pvTv,pvFcff,ev}=projected, nwcBase=nwcOf(model,i);
     const netDebt=debt.value!==null&&cash!==null&&cash>=0&&compatibleCells(model,i,['interestDebt','cash'])?debt.value-cash:null;
-    const equityValue=netDebt!==null?ev-netDebt:null;
-    const perShare=ratioOf(equityValue,shares);
+    const {equityValue,perShare}=core.bridge(ev,netDebt,shares);
     return {...resolved,ok:true,level:perShare!==null?'perShare':equityValue!==null?'equityValue':'ev',
       diagnostics, debtCoverage:debt.coverage??null,debtValue:debt.value,cashValue:cash,waccSource:a.wacc===null?'derived':'user',
       wacc:w.wacc,ke:w.ke,kd:w.kd,we:w.we,wd:w.wd,horizon,rows,tv,pvTv,pvFcff,ev,netDebt,equityValue,perShare,price,
@@ -810,16 +790,77 @@ window.Fin = (function () {
 
   function sensitivity(model,assumptions) {
     const base=dcf(model,assumptions);
-    if (!base.ok) return null;
-    const waccs=[-.01,-.005,0,.005,.01].map(x=>base.wacc+x);
-    const gs=[-.01,-.005,0,.005,.01].map(x=>base.assumptions.g+x);
-    const metric=base.level;
-    const matrix=waccs.map(w=>gs.map(g=>{
-      const r=dcf(model,{...base.assumptions,wacc:w,g});
-      return r.ok?r[metric]:null;
-    }));
-    if (!matrix.some(row=>row.some(Number.isFinite))) return null;
-    return {waccs,gs,matrix,baseRow:2,baseCol:2,metric,basePeriod:base.basePeriod};
+    return globalThis.FinCore.sensitivity(base,base.assumptions.g,(wacc,g)=>dcf(model,{...base.assumptions,wacc,g}));
+  }
+
+  // Convert the legacy 亿股 input by decimal shift, not rounding.
+  function annualShares(value) {
+    if (typeof value!=='string'&&typeof value!=='number') return null;
+    const m=String(value).trim().match(/^(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/i);
+    if (!m) return null;
+    const fraction=m[2]??m[3]??'', digits=((m[1]??'')+fraction).replace(/^0+/,'');
+    const shift=8+Number(m[4]??0)-fraction.length;
+    if (!digits||!Number.isSafeInteger(shift)||shift>16||digits.length+shift>16) return null;
+    if (shift<0 && (digits.length+shift<=0||/[^0]/.test(digits.slice(shift)))) return null;
+    const text=shift<0?digits.slice(0,shift):digits+'0'.repeat(shift);
+    const n=Number(text);
+    return Number.isSafeInteger(n)&&n>0?n:null;
+  }
+
+  function annualInput(model,opts={}) {
+    const core=globalThis.FinCore, keys=core.fields, own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
+    const record=obj=>obj!==null&&typeof obj==='object'&&!Array.isArray(obj);
+    const overrides=(obj,allowed)=>record(obj)&&Object.keys(obj).every(k=>allowed.includes(k)&&Number.isFinite(obj[k]));
+    const fail=code=>({ok:false,level:'unavailable',publicationStatus:'unavailable',rows:[],diagnostics:[code]});
+    if (!record(opts)||Object.keys(opts).some(k=>!['all','byYear','horizon','wacc','terminalGrowth','capitalTaxRate'].includes(k)))
+      return fail('INVALID_OPTIONS');
+    const all=own(opts,'all')?opts.all:{}, byYear=own(opts,'byYear')?opts.byYear:{};
+    if (!overrides(all,keys)||!record(byYear)) return fail('INVALID_OVERRIDE');
+    const resolved=resolveAssumptions(model);
+    const i=resolved.baseIndex, a=resolved.assumptions;
+    if (i<0) return fail('BASE_PERIOD');
+    const meta=model.periodMeta?.[i]??periodInfo(model.periods[i],model.scope,model.currency);
+    const horizon=own(opts,'horizon')?opts.horizon:a.horizon;
+    if (!Number.isInteger(horizon)||horizon<1||horizon>10) return fail('HORIZON');
+    for (const key of Object.keys(byYear)) {
+      const year=Number(key);
+      if (!Number.isInteger(year)||String(year)!==key||year<1||year>horizon||!overrides(byYear[key],keys))
+        return fail('INVALID_YEAR_OVERRIDE');
+    }
+    if (own(opts,'capitalTaxRate')&&(!Number.isFinite(opts.capitalTaxRate)||opts.capitalTaxRate<0||opts.capitalTaxRate>1))
+      return fail('INVALID_CAPITAL_TAX');
+    if (own(opts,'wacc')&&(!Number.isFinite(opts.wacc)||opts.wacc<=0)) return fail('INVALID_WACC');
+    if (own(opts,'terminalGrowth')&&(!Number.isFinite(opts.terminalGrowth)||opts.terminalGrowth<=-1)) return fail('TERMINAL_GROWTH');
+    const revenue=valueAt(model,'revenue',i), debt=debtAt(model,i,a.useBorrowingsProxy===true),cash=valueAt(model,'cash',i);
+    const shares=annualShares(a.shares);
+    const price=Number.isFinite(a.price)&&a.price>0?a.price:null;
+    const marketCap=shares!==null&&price!==null&&Number.isFinite(shares*price)?shares*price:null;
+    const wacc=opts.wacc??a.wacc??waccOf(model,{...a,taxRate:opts.capitalTaxRate??a.taxRate},marketCap,i,debt).wacc;
+    const netDebt=debt.value!==null&&cash!==null&&cash>=0&&compatibleCells(model,i,['interestDebt','cash'])?debt.value-cash:null;
+    const base={fiscalYear:meta.fiscalYear,currency:meta.currency,revenue,wacc,netDebt,
+      shares,debtCoverage:debt.coverage??'unknown',proxyConfirmed:a.useBorrowingsProxy===true};
+    if (base.debtCoverage!=='reportedTotal'&&base.debtCoverage!=='borrowingsOnly') {base.debtCoverage='unknown';base.netDebt=null;}
+    const years=Array.from({length:horizon},(_,i)=>Object.fromEntries(keys.map(k=>[k,byYear[i+1]?.[k]??all[k]??a[k]])));
+    return {ok:true,input:{schemaVersion:1,engineVersion:'annual-v1',base,years,terminalGrowth:opts.terminalGrowth??a.g},price,
+      assumedYearEnd:!meta.endDate,waccSource:opts.wacc!==undefined||a.wacc!==null?'user':'derived',
+      capitalTaxRate:opts.capitalTaxRate??a.taxRate};
+  }
+
+  function dcfAnnual(model,opts) {
+    const prepared=annualInput(model,opts);
+    if (!prepared.ok) return prepared;
+    const r=globalThis.FinCore.annual(prepared.input);
+    if (!r.ok) return r;
+    const {price,assumedYearEnd,waccSource,capitalTaxRate}=prepared;
+    const upside=r.perShare!==null&&price!==null?r.perShare/price-1:null;
+    return {...r,price,upside:Number.isFinite(upside)?upside:null,assumedYearEnd,waccSource,capitalTaxRate};
+  }
+
+  function annualSensitivity(model,opts) {
+    const p=annualInput(model,opts),core=globalThis.FinCore;
+    if (!p.ok) return null;
+    const input=p.input,base=core.annual(input);
+    return core.sensitivity(base,input.terminalGrowth,(wacc,terminalGrowth)=>core.annual({...input,base:{...input.base,wacc},terminalGrowth}));
   }
 
   function relative(model,price,shares,allowProxy= model.assumptions?.useBorrowingsProxy===true) {
@@ -2002,6 +2043,7 @@ window.Fin = (function () {
     dupont: dupont,
     dcf: dcf,
     sensitivity: sensitivity,
+    annualInput, dcfAnnual, annualSensitivity, annualShares,
     relative: relative,
     analyze: analyze,
     autoAssumptions, resolveAssumptions, assumptionInput, assumptionRows, valuationRows, baseIndex, cagrOf, cagrText, growthDetail, roicDetail, valueAt, priorIndex,

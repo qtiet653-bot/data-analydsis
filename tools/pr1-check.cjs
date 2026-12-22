@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 const env = vm.createContext({AbortSignal});
 env.window = env;
-for (const name of ['data','fin','bench','imp-pdf','imp-fetch','backup','calcdoc']) {
+for (const name of ['data','fin-core','fin','bench','imp-pdf','imp-fetch','backup','calcdoc']) {
   vm.runInContext(read('js/' + name + '.js'), env, {filename:name + '.js'});
 }
 const {Fin:F, ImpPdf:P, Backup} = env;

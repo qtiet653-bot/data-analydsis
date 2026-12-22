@@ -33,5 +33,23 @@
     return {schemaVersion:1,engineVersion:S.engineVersion,snapshotId:s.snapshotId,
       changes,baseline,result,difference:difference(baseline,result)};
   }
-  root.FinScenario=Object.freeze({run});
+  // Both changes are always relative to the same unmodified annual path.
+  // Replay all four combinations to split the interaction once.
+  async function runAnnual(snapshot,opts,shocks) {
+    const changes=normalize(shocks), core=root.FinCore;
+    const s=await S.restore(snapshot);
+    const prepared=F.annualInput(s.input,opts);
+    if (!prepared.ok) return prepared;
+    const input=prepared.input;
+    const path=(growthBp,marginBp)=>core.annual({...input,years:input.years.map(y=>({
+      ...y,growth:y.growth+growthBp/10000,ebitMargin:y.ebitMargin+marginBp/10000
+    }))});
+    const baseline=path(0,0),growth=path(changes.growthBp,0),margin=path(0,changes.marginBp);
+    const result=path(changes.growthBp,changes.marginBp);
+    return {ok:baseline.ok&&result.ok,schemaVersion:1,engineVersion:'annual-v1',snapshotId:s.snapshotId,changes,
+      baseline,growth,margin,result,attribution:core.attribute(baseline,growth,margin,result),
+      cashFlowBridge:core.cashFlowBridge(baseline,result)};
+  }
+
+  root.FinScenario=Object.freeze({run,runAnnual});
 })(globalThis);

@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const env=vm.createContext({});env.window=env;
-for(const f of ['data','fin','bench','calcdoc']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',f+'.js'),'utf8'),env);
+for(const f of ['data','fin-core','fin','bench','calcdoc']) vm.runInContext(fs.readFileSync(path.join(__dirname,'../js',f+'.js'),'utf8'),env);
 const F=env.Fin;
 const model=(rows,periods=['2025'],opts={})=>F.parseTable('测试公司',[['科目',...periods],...rows],{unit:'元',scope:'consolidated',...opts}).model;
 const close=(a,b)=>assert.ok(Number.isFinite(a)&&Math.abs(a-b)<1e-9*Math.max(1,Math.abs(b)),a+' != '+b);
