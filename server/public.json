@@ -195,6 +195,8 @@
   "js/demo.js",
   "js/engine.js",
   "js/export.js",
+  "js/fin-assistant.js",
+  "js/assistant-ui.js",
   "js/fin-core.js",
   "js/fin-snapshot.js",
   "js/fin-ui.js",

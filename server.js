@@ -41,11 +41,17 @@ function createServer(options={}){
 module.exports={createServer};
 if(require.main===module){
   const args=process.argv.slice(2),demo=args.includes('--demo');
-  if(args.some(x=>!['--offline','--demo','--open'].includes(x)&&!/^\d+$/.test(x))||
-      args.filter(x=>!x.startsWith('--')).length>1)throw Error('Usage: node server.js [port] [--offline] [--demo] [--open]');
+  if(args.some(x=>!['--offline','--demo','--open','--ollama'].includes(x)&&!/^\d+$/.test(x))||
+      args.filter(x=>!x.startsWith('--')).length>1)throw Error('Usage: node server.js [port] [--offline] [--demo] [--open] [--ollama]');
   const port=Number(args.find(x=>!x.startsWith('--'))??(demo?8932:8931));
   if(!Number.isInteger(port)||port<1||port>65535||demo&&port===8931)throw Error('Invalid port. Use a separate port for demo.');
-  const server=createServer({demo,offline:args.includes('--offline'),scriptToken:process.env.INSIGHT_SCRIPT_TOKEN});
+  let ollama;
+  if(args.includes('--ollama')){
+    if(demo||!args.includes('--offline')||process.env.OLLAMA_NO_CLOUD!=='1')
+      throw Error('请先在 Ollama 禁用云功能并重启，再使用 --offline --ollama。演示模式不支持助手。');
+    ollama=require('./server/providers/ollama').createOllama(process.env.INSIGHT_OLLAMA_MODEL);
+  }
+  const server=createServer({demo,ollama,offline:args.includes('--offline'),scriptToken:process.env.INSIGHT_SCRIPT_TOKEN});
   server.on('error',e=>{console.error('Insight 启动失败',e.code);process.exitCode=1;});
   server.listen(port,'127.0.0.1',()=>{
     const url=server.launchURL();

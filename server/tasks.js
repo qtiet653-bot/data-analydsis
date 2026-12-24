@@ -1,4 +1,5 @@
 'use strict';
+const assistant=require('../js/fin-assistant');
 const http=require('node:http');
 const {limits,check,exact,read,parse,Fault}=require('./policy');
 const cash=['dNopat','dDa','dCapex','dNwc','dFcff'];
@@ -19,28 +20,41 @@ function explainFacts(facts){
   check(n<0&&d<0&&c<0&&w<0&&f>0&&Math.abs(n+d-c-w-f)<1e-10,422,'FACTS','facts');
   return scaled;
 }
-function prepare(input){
+const planPrompt='将用户给出的全预测期变动转为严格 JSON。只输出 {"tool":"dcf.scenario","args":{"growthBp":整数,"marginBp":整数}}。营收增速对应 growthBp，EBIT 利润率对应 marginBp。上调为正，下降为负。1 个百分点等于 100 bp。未提及字段填 0。不要输出解释。';
+const explainPrompt='按匿名差额选择一个严格 JSON 模板。每股价值下降仅输出 {"reason":"value_down","factIds":["dPerShare"]}。资本开支和营运资金增量减少抵消税后经营利润与折旧下降且自由现金流增加，仅输出 {"reason":"cash_offset","factIds":["dNopat","dDa","dCapex","dNwc","dFcff"]}。不添加其他内容。';
+function prepare(input,provider){
   const plan=input?.task==='plan',field=plan?'question':'facts';
   check(exact(input,['task','providerId','contextDigest',field,...(plan?[]:['sameBasis'])])&&(plan||input.task==='explain'),400,'TASK_FORMAT');
-  check(input.providerId==='mock',403,'PROVIDER_DISABLED');
+  const providerId=provider?.providerId??'mock',model=provider?.modelAlias??'mock-v1';
+  check(input.providerId===providerId,403,'PROVIDER_DISABLED');
   check(typeof input.contextDigest==='string'&&/^[a-f0-9]{64}$/.test(input.contextDigest),422,'CONTEXT','contextDigest');
   if(plan)check(typeof input.question==='string'&&input.question.trim()&&
     [...input.question].length<=limits.question&&!/[\u0000-\u001f]/u.test(input.question),422,'QUESTION','question');
   if(!plan)check(input.sameBasis===true,422,'BASIS','sameBasis');
   const facts=plan?null:explainFacts(input.facts);
   const content=plan?input.question:JSON.stringify({unit:'normalized',facts});
-  const body=JSON.stringify({model:'mock-v1',stream:false,max_tokens:limits.outputTokens,
-    messages:[{role:'system',content:plan?'Return one dcf.scenario JSON candidate.':'Select one explanation template and fact IDs.'},{role:'user',content}]});
+  let expected;
+  if(plan){
+    try{expected=assistant.parse(input.question);}catch{throw new Fault(422,'CLARIFY','question');}
+  }
+  // Control B uses the original prompt. Choose the option before preview and ticketing.
+  const qwen4b=providerId==='ollama'&&model==='qwen3:4b-q4_K_M';
+  const system=plan?planPrompt:explainPrompt;
+  const body=JSON.stringify({model,stream:false,temperature:0,response_format:{type:'json_object'},max_tokens:limits.outputTokens,
+    messages:[{role:'system',content:system},{role:'user',content}],
+    ...(qwen4b?{reasoning_effort:'none'}:{})});
   check(Buffer.byteLength(body)<=limits.requestBytes,413,'TOO_LARGE');
-  return {body,task:input.task,contextDigest:input.contextDigest,facts};
+  return {body,providerId,model,digest:provider?.digest,expected,task:input.task,contextDigest:input.contextDigest,facts};
 }
 function decode(reply,job){
   const choice=reply?.choices?.[0],content=choice?.message?.content;
-  check(reply?.model==='mock-v1'&&Array.isArray(reply.choices)&&reply.choices.length===1&&
-    choice?.finish_reason==='stop'&&typeof content==='string'&&!choice.message.tool_calls,502,'BAD_REPLY');
+  check(reply?.model===job.model&&Array.isArray(reply.choices)&&reply.choices.length===1,502,'BAD_REPLY');
+  check(choice?.finish_reason!=='length',502,'OUTPUT_TRUNCATED');
+  check(choice?.finish_reason==='stop'&&typeof content==='string'&&!choice.message.tool_calls,502,'BAD_REPLY');
   const value=parse(Buffer.from(content));
   if(job.task==='plan'){
     check(validatePlan(value),502,'BAD_PLAN');
+    check(assistant.matches(value,job.expected),502,'PLAN_MISMATCH');
     return {candidate:value,requiresConfirmation:true};
   }
   const down=Object.hasOwn(job.facts,'dPerShare');
@@ -62,15 +76,18 @@ function mockTransport(port,body,signal){
     req.end(body);
   });
 }
-async function execute(job,port,timeoutMs){
+async function execute(job,port,timeoutMs,ollama){
   const timer=setTimeout(()=>job.controller.abort(new Fault(504,'TIMEOUT')),timeoutMs);
   const {signal}=job.controller;
   try{
-    const reply=await mockTransport(port,job.body,signal);
+    const reply=ollama?await ollama.complete(job,signal):await mockTransport(port,job.body,signal);
     signal.throwIfAborted();
-    return {requestId:job.requestId,contextDigest:job.contextDigest,...decode(reply,job)};
+    const used=reply?.usage?.total_tokens;
+    return {requestId:job.requestId,contextDigest:job.contextDigest,...decode(reply,job),
+      ...(ollama?{model:job.model,digest:job.digest,tokens:Number.isSafeInteger(used)&&used>=0?used:null}:{})};
   }catch(e){
     if(signal.aborted)throw signal.reason;
+    if(ollama&&e instanceof Fault&&['MODEL_CHANGED','MODEL_NOT_LOCAL','MODEL_MISSING','OLLAMA_UNAVAILABLE','PLAN_MISMATCH','OUTPUT_TRUNCATED'].includes(e.code))throw e;
     throw new Fault(502,'INVALID_UPSTREAM');
   }finally{clearTimeout(timer);}
 }
