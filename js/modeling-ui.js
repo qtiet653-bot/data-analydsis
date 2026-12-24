@@ -2,7 +2,7 @@
 (function(root){
   'use strict';
   const M=root.Modeling,S=root.FinSnapshot,F=root.Fin,C=root.FinCore;
-  let state=null,host=null,project=null,hooks={};
+  let assistant=null,state=null,host=null,project=null,hooks={};
   const cp=v=>JSON.parse(JSON.stringify(v));
   const H=(tag,attrs={},children=[])=>{
     const e=document.createElement(tag);
@@ -39,7 +39,7 @@
     s.undo.push(cp(s.draft));if(s.undo.length>50)s.undo.shift();
     fn(s.draft);s.dirty=true;
     if(calc){s.stale=true;s.error='';s.seq++;}
-    if(redraw)render();else updateStatus();
+    if(redraw)render();else {assistant?.reset();updateStatus();}
   }
   function parseDraft(d){
     const parse=(v,name,integer=false)=>{
@@ -66,7 +66,7 @@
     if(state.busy){hooks.toast?.('请等待当前建模操作结束',true);return false;}
     return !state.dirty||root.confirm('当前建模草稿尚未保存。确认放弃草稿并离开？');
   }
-  function clear(){if(state)state.seq++;state=null;host=null;project=null;}
+  function clear(){assistant?.dispose();assistant=null;if(state)state.seq++;state=null;host=null;project=null;}
   root.addEventListener('beforeunload',e=>{if(state?.dirty||state?.busy){e.preventDefault();e.returnValue='';}});
   function active(s){return state===s;}
   async function init(model){
@@ -275,8 +275,9 @@
     return result;
   }
   function render(){
+    assistant?.dispose();assistant=null;
     if(!host||!state)return;const s=state;host.replaceChildren();host.classList.add('mw-workspace');
-    host.append(H('div',{class:'mw-head'},[H('div',{},[H('h2',{text:'情景建模工作区'}),note('逐年 DCF · annual-v1 · 手动建模 · 本地不联网')]),H('span',{'data-mw-dirty':'1'})]));
+    host.append(H('div',{class:'mw-head'},[H('div',{},[H('h2',{text:'情景建模工作区'}),note('逐年 DCF · annual-v1 · 手动建模可独立使用')]),H('span',{'data-mw-dirty':'1'})]));
     if(!s.snapshot||!s.draft){host.append(note(s.error||'加载冻结基准…'));return;}
     const history=H('select',{'aria-label':'已保存修订',disabled:s.busy,onchange:e=>{const r=s.area.scenarios.find(r=>r.id===e.target.value);if(r)viewRevision(r);}});
     history.append(H('option',{value:'',text:'选择已保存修订'}));
@@ -298,6 +299,15 @@
       H('div',{class:'mw-fields'},[draftInput('growthBp','全期营收增速冲击（bp）',{'aria-label':'营收增速冲击'}),draftInput('marginBp','全期 EBIT 利润率冲击（bp）',{'aria-label':'EBIT 利润率冲击'})]),
       note('冲击在生效逐年假设上加一次；100 bp = 1 个百分点。'),
       H('div',{class:'mw-actions'},[H('button',{class:'btn-solid sm',text:'运行试算','data-mw-trial':'1',onclick:trial}),H('button',{class:'btn-ghost sm',text:'撤销上次编辑','data-mw-undo':'1',onclick:()=>{if(s.undo.length){s.draft=s.undo.pop();s.stale=true;s.error='';s.dirty=true;render();}}}),H('span',{'data-mw-status':'1',role:'status'})])]),
+      ...(!s.busy&&!demo()&&!s.readOnly&&!knownFinancial()&&root.AssistantUI?[
+        (assistant=root.AssistantUI.mount(s,{H,button,note,table,pct,parseDraft,valid,
+          apply(args){
+            if(!active(s)||s.busy||s.readOnly||s.conflict||s.old||!s.draft.confirmed||knownFinancial())return;
+            edit(d=>{d.growthBp=String(args.growthBp);d.marginBp=String(args.marginBp);});
+            trial();
+          }
+        })).box
+      ]:[]),
       resultPanel(s),
       panel('保存与导出',[H('div',{class:'mw-fields'},[draftInput('name','情景名称',{'aria-label':'情景名称',maxlength:'120',inputmode:'text'},false),draftInput('reason','假设理由',{'aria-label':'假设理由',maxlength:'1000',inputmode:'text'},false)]),
         note('保存追加新修订，不覆盖历史；试算或保存不修改原财务报表。JSON 可独立校验回放。'),

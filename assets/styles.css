@@ -1784,3 +1784,12 @@ table.calc-mini td { padding: 4px 8px; white-space: nowrap; }
 .mw-chart{min-height:220px}
 @media(max-width:680px){.mw-panel{padding:12px}.mw-facts,.mw-values{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .mw-workspace input[aria-invalid=true]{border-color:#c44536!important;background:#fff3f1!important}
+
+/* PR8, modeling assistant */
+.mw-workspace .fa-box { display:block; padding:0; }
+.mw-workspace .fa-box > summary { padding:14px 16px; font-size:14px; font-weight:600; color:var(--accent); }
+.fa-inner,.fa-output { display:grid; min-width:0; gap:10px; }
+.fa-inner { padding:0 16px 16px; }
+.fa-inner .mw-fields input { flex:1 1 270px; }
+.fa-inner .mw-actions:empty,.fa-output:empty { display:none; }
+.fa-inner .mw-json { white-space:pre-wrap; word-break:break-word; }

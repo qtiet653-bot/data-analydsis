@@ -4,9 +4,11 @@ const {annual}=require('../js/fin-core');
 const {limits,Fault,check,exact,secret,matches,read,authorize}=require('./policy');
 const {prepare,execute}=require('./tasks');
 
-function createApi({scriptToken,mockPort,timeoutMs=limits.timeoutMs,now=Date.now,offline=false}={}){
+function createApi({scriptToken,mockPort,ollama,timeoutMs=limits.timeoutMs,now=Date.now,offline=false}={}){
   if(scriptToken&&!/^[A-Za-z0-9_-]{32,128}$/.test(scriptToken))throw Error('Invalid INSIGHT_SCRIPT_TOKEN');
   if(mockPort!==undefined&&(!Number.isInteger(mockPort)||mockPort<1||mockPort>65535))throw Error('Invalid mock port');
+  if(ollama&&(!offline||mockPort))throw Error('Ollama requires an isolated offline gateway');
+  let checking=false;
   const bootstrap=secret(),expires=now()+60000;
   let session=null,expiryTimer=null;
   const log=[];
@@ -28,22 +30,26 @@ function createApi({scriptToken,mockPort,timeoutMs=limits.timeoutMs,now=Date.now
     return session;
   }
   function providers(){
+    if(ollama)return {mode:'local',offline,limits,providers:[ollama.capabilities()]};
     return {mode:mockPort?'mock':'off',offline,limits,
       providers:mockPort?[{providerId:'mock',modelAlias:'mock-v1',ready:true,tasks:['plan','explain']}]:[]};
   }
   async function task(s,route,input,res){
-    check(mockPort,403,'AI_DISABLED');
+    check(mockPort||ollama,403,'AI_DISABLED');
+    check(!checking,429,'BUSY');
     const old=s.job;
     if(route==='preview'){
       check(!old?.promise,429,'BUSY');
       cancel(old);
-      const job={...prepare(input),requestId:randomUUID(),ticket:secret(),expires:now()+limits.ticketSeconds*1000};
+      const provider=ollama?.capabilities();
+      if(provider)check(provider.ready,409,'CHECK_MODEL');
+      const job={...prepare(input,provider),requestId:randomUUID(),ticket:secret(),expires:now()+limits.ticketSeconds*1000};
       job.expiry=setTimeout(()=>{
         if(s.job===job&&!job.promise)s.job=null;
       },limits.ticketSeconds*1000).unref();
       s.job=job;
       return {requestId:job.requestId,ticket:job.ticket,expires:job.expires,body:job.body,
-        contextDigest:job.contextDigest,providerId:'mock',modelAlias:'mock-v1',costUpperBound:0};
+        contextDigest:job.contextDigest,providerId:job.providerId,modelAlias:job.model,digest:job.digest,costUpperBound:0};
     }
     check(exact(input,['requestId','ticket']),400,'CONFIRM_FORMAT');
     check(old&&old.task===route&&old.requestId===input.requestId&&matches(input.ticket,old.ticket),409,'TICKET');
@@ -56,15 +62,15 @@ function createApi({scriptToken,mockPort,timeoutMs=limits.timeoutMs,now=Date.now
     const abort=()=>{if(!res.writableEnded)cancel(old);};
     res.once('close',abort);
     const start=now();
-    old.promise=execute(old,mockPort,timeoutMs).finally(()=>{
+    old.promise=execute(old,mockPort,timeoutMs,ollama).finally(()=>{
       res.off('close',abort);
       if(s.job===old)s.job=null;
     });
-    let status='OK';
-    try{return await old.promise;}
+    let status='OK',tokens=null;
+    try{const result=await old.promise;tokens=result.tokens??null;return result;}
     catch(e){status=e.code;e.requestId=old.requestId;throw e;}
     finally{
-      log.push({requestId:old.requestId,task:route,elapsedMs:now()-start,status});
+      log.push({requestId:old.requestId,task:route,elapsedMs:now()-start,status,...(ollama?{tokens}:{})});
       if(log.length>100)log.shift();
     }
   }
@@ -96,6 +102,14 @@ function createApi({scriptToken,mockPort,timeoutMs=limits.timeoutMs,now=Date.now
       check(s.job&&s.job.requestId===path.slice(10),409,'UNKNOWN_REQUEST');
       cancel(s.job);
       return {cancelled:true};
+    }
+    if(route==='POST /providers/ollama/check'){
+      check(ollama,403,'AI_DISABLED');
+      check(exact(await read(req,128),[]),400,'CHECK_FORMAT');
+      check(s===authenticated(req),401,'SESSION');
+      check(!s.job?.promise&&!checking,429,'BUSY');
+      cancel(s.job);checking=true;
+      try{return await ollama.health();}finally{checking=false;}
     }
     if(route==='POST /context/reset'){
       check(exact(await read(req,128),[]),400,'RESET_FORMAT');

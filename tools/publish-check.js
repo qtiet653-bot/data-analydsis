@@ -57,7 +57,7 @@ const OPT = {
 const EXPECTED_ORDER = [
   'js/gateway.js', 'assets/pdfjs/pdf.min.js',
   'js/data.js', 'js/kit.js', 'js/charts.js', 'js/engine.js', 'js/store.js', 'js/demo.js', 'js/backup.js',
-  'js/fin-core.js', 'js/fin.js', 'js/fin-snapshot.js', 'js/scenario.js', 'js/modeling.js', 'js/bench.js', 'js/peer.js', 'js/calcdoc.js', 'js/export.js', 'js/modeling-ui.js', 'js/fin-ui.js',
+  'js/fin-core.js', 'js/fin.js', 'js/fin-snapshot.js', 'js/scenario.js', 'js/modeling.js', 'js/bench.js', 'js/peer.js', 'js/calcdoc.js', 'js/export.js', 'js/fin-assistant.js', 'js/assistant-ui.js', 'js/modeling-ui.js', 'js/fin-ui.js',
   'js/imp-detect.js', 'js/imp-parse.js', 'js/imp-xlsx.js', 'js/imp-text.js', 'js/imp-analyze.js',
   'js/imp-pdf.js', 'js/imp-fetch.js',
   'js/get-ui.js', 'js/app.js'

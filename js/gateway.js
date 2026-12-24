@@ -51,7 +51,7 @@
     op.running=true;
     try{
       const result=await request('/ai/'+op.task,'POST',{requestId:id,ticket:op.ticket});
-      if(op.revision!==revision||result.contextDigest!==digest)throw Error('STALE_CONTEXT');
+      if(op.revision!==revision||result.contextDigest!==digest||result.requestId!==id)throw Error('STALE_CONTEXT');
       return result;
     }finally{if(pending===op)pending=null;}
   }
@@ -64,6 +64,7 @@
   }
   window.addEventListener('pagehide',invalidate);
   window.InsightGateway=Object.freeze({offline,
+    checkOllama:()=>request('/providers/ollama/check','POST',{}),
     providers:()=>request('/providers','GET'),valuation:input=>request('/valuations','POST',input),
     preview,confirm,invalidate});
 })();
