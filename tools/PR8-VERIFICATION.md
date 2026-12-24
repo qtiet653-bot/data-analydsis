@@ -1,20 +1,18 @@
-> 本包为 PR8.1，Windows 运行方法和变更见 [PR8.1 验证说明](PR81-VERIFICATION.md)。
+# PR8 本地金融助手使用与验收
 
-# PR8 本地金融助手验收
+本系列基于 PR7 合并版本 `8a5d517`。当前结果、模型配置和独立对比见 [PR8.2 验收记录](PR82-VERIFICATION.md)。常规服务默认关闭模型，不自动安装模型或连接外部 AI。
 
-基于 PR7 合并版本 8a5d517。此包供独立验收，未并入 main。PR7 的常规服务继续默认关闭模型。PR8 的 Ollama 入口为待真机验证的可选功能，未连接外部 AI，未自动安装模型。
+## 本机回归
 
-## 先在独立目录验证
-
-Windows 解压整个包，双击上一级目录的 PR81-Verify.cmd。建议沿用 Node 24、已有的 %TEMP%\\pw-pr3\\node_modules 下的 Playwright 和系统 Chrome。测试自动启动临时本机服务、使用隔离浏览器和虚构财务数据，结束后关闭服务。无须手工启动 8936 端口。也可在本文件所在目录的上一级（含 server.js）打开 PowerShell 执行。
+在仓库根目录使用 Node 22 或更高版本。完整回归需要 Playwright 和 Chrome。Windows 可沿用临时目录 `%TEMP%\pw-pr3\node_modules` 中的 Playwright 和系统 Chrome。脚本自动启停临时服务，使用隔离浏览器和虚构财务数据。
 
 ```powershell
 node tools/pr8-verify.cjs
 ```
 
-完整脚本要求 PR1 至 PR8 的 Node 测试 115 项、静态检查 5 项和 PR3 至 PR8 的 Chromium 脚本 6 项全部通过。包外层的 cmd 还会调用 audit 目录的财务基线、PR5 独立复核、估值契约和四情景回放。仅执行 Node 和静态检查可用 `node tools/pr8-verify.cjs --node-only`。若缺少浏览器，不能把这项结果当作完整通过。可用环境变量 INSIGHT_CHROME 指向本机 chrome.exe。
+预期通过 118 项 Node 测试、5 项静态检查和 6 组 Chromium 回归。仅执行 Node 和静态检查可用 `node tools/pr8-verify.cjs --node-only`。可用环境变量 INSIGHT_CHROME 指向本机 chrome.exe。
 
-这些自动化检查只连接模拟模型。18 项 PR8 与 PR8.1 测试涵盖中文规则、歧义和越权、模型标识和版本、预览与取消、异常回包、超时、匿名事实、逐年预览及项目变更。模型不可用时，可正常编辑和试算。
+自动化检查使用模拟模型，覆盖中文规则、歧义和越权、模型身份、预览与取消、截断及参数错误、逐年预览、项目变更和本机数据隔离。模型不可用时可继续手工编辑和试算。
 
 ## 不接模型的操作方法
 
