@@ -36,21 +36,26 @@ function observe(reply,job){
   }
   return meta;
 }
-async function benchmark(provider,log){
+async function benchmark(provider,log,compare9b=false){
   const info=await provider.health();
+  if(compare9b&&(info.providerId!=='ollama'||info.modelAlias!=='qwen3.5:9b'))
+    throw Object.assign(Error(),{code:'COMPARISON_MODEL'});
   const input={providerId:'ollama',contextDigest:'0'.repeat(64)};
-  const stats={...info,cpu:os.cpus()[0]?.model,memoryGiB:Math.round(os.totalmem()/2**30),platform:os.platform(),
+  const stats={...info,mode:compare9b?'compare-9b':'app',cpu:os.cpus()[0]?.model,memoryGiB:Math.round(os.totalmem()/2**30),platform:os.platform(),
     plan:0,explain:0,blocked:0,failed:[],tokens:0,usageMissing:0,completed:0,pass:false};
   for(const question of [...unclear,...denied]){
     try{prepare({...input,task:'plan',question},info);}catch(e){if(e.code==='CLARIFY')stats.blocked++;}
   }
   if(stats.blocked!==20||questions.length!==40||explanations.length!==10)throw Error('Preflight failed');
-  log('PR8.1 '+JSON.stringify({model:info.modelAlias,digest:info.digest,version:info.version,blocked:stats.blocked,
+  log('PR8.2 '+JSON.stringify({mode:stats.mode,model:info.modelAlias,digest:info.digest,version:info.version,blocked:stats.blocked,
     maxTokens:limits.outputTokens,timeoutMs:limits.timeoutMs}));
   const times=[];
   for(const [i,item] of [...questions,...explanations].entries()){
     const task=item.question?'plan':'explain';
     const job=prepare({...input,task,...(item.question?{question:item.question}:{sameBasis:true,facts:item.facts})},info);
+    // Only the explicit synthetic 9B comparator requests the same option as 4B.
+    // The application, script valuation API and browser tickets never use this override.
+    if(compare9b)job.body=JSON.stringify({...JSON.parse(job.body),reasoning_effort:'none'});
     job.requestId=randomUUID();job.controller=new AbortController();
     const start=performance.now();
     let status='OK',meta={};
@@ -84,14 +89,15 @@ async function main(){
   if(process.argv[2]!=='--confirm-50'||process.env.OLLAMA_NO_CLOUD!=='1'){
     console.error('确认 Ollama 已禁用云服务并重启后，用 --confirm-50 单独授权本批 50 次虚构样例本地推理。');return 2;
   }
+  const compare9b=process.argv.includes('--compare-9b');
   let file;
   if(process.argv.includes('--save-report')){
-    file=path.resolve('PR81-Result-'+new Date().toISOString().replace(/[:.]/g,'-')+'.txt');
+    file=path.resolve((compare9b?'PR82-Compare-9B-':'PR82-Result-')+new Date().toISOString().replace(/[:.]/g,'-')+'.txt');
     fs.writeFileSync(file,'',{flag:'wx'});console.log('Report: '+path.basename(file));
   }
   function log(s){if(file)fs.appendFileSync(file,s+'\r\n');console.log(s);}
   try{
-    const stats=await benchmark(createOllama(process.env.INSIGHT_OLLAMA_MODEL),log);
+    const stats=await benchmark(createOllama(process.env.INSIGHT_OLLAMA_MODEL),log,compare9b);
     log(JSON.stringify(stats,null,2));
     return stats.pass?0:stats.stopped?2:1;
   }catch(e){log('Stopped: '+safe(e));return 2;}

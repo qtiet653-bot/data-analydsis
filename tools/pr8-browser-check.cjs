@@ -66,6 +66,16 @@ const fixture=require('./pr8-fixture.cjs');
     assert.equal(await growth.inputValue(),'15');
     assert.equal(await btn('确认调整并试算').count(),0);
     assert.equal(f.calls.length,2);
+    // Simulate a wrong magnitude, without assuming the original model output.
+    f.state.finish='stop';
+    f.state.candidate={tool:'dcf.scenario',args:{growthBp:3,marginBp:0}};
+    await q.fill('营业收入增长率提升 30 bps');
+    await btn('预览本机请求').click();
+    await btn('确认调用本地模型').click();
+    await assistant.getByText(/模型调整与原句不一致/).waitFor();
+    assert.equal(await growth.inputValue(),'15');
+    assert.equal(await btn('确认调整并试算').count(),0);
+    assert.equal(f.calls.length,3);
     assert.equal(await page.evaluate(async()=>JSON.stringify(await Store.getDataset('pr8-test'))),before);
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
     console.log('PASS PR8 浏览器：澄清、候选、确认试算、事实解释、模拟 Ollama、失效和存储隔离');

@@ -14,7 +14,7 @@ test('Q01 Ollama 4B preview and confirmed request agree for plan and explain',as
   const f=await setup(t);
   const p=await f.preview(task.question),body=JSON.parse(p.body);
   assert.equal(body.reasoning_effort,'none');assert.equal(body.max_tokens,256);
-  assert.match(body.messages[0].content,/bps/);assert.equal(body.messages[1].content,task.question);
+  assert.doesNotMatch(body.messages[0].content,/bps/);assert.equal(body.messages[1].content,task.question);
   assert.ok(!body.messages[0].content.includes('30'));assert.equal(f.calls.length,0);
   f.state.candidate={tool:'dcf.scenario',args:{growthBp:30,marginBp:0}};
   const r=await f.confirm(p);assert.deepEqual(r.candidate,f.state.candidate);
