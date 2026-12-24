@@ -714,10 +714,7 @@ window.GetUI = (function () {
   function exportPdfCsv(f) {
     const s = f.pdf.picked.balance || f.pdf.okStatements[0];
     if (!s) return;
-    const esc = function (v) {
-      const str = String(v === null || v === undefined ? '' : v);
-      return /[",\n]/.test(str) ? '"' + str.replace(/"/g, '""') + '"' : str;
-    };
+    const esc = window.Export.escCell;
     const lines = s.matrix.map(function (r) { return r.map(esc).join(','); });
     K.download(K.safeName(f.company || f.name) + '-' + s.title + '.csv', lines.join('\r\n'), 'text/csv');
     toastFn('已导出 ' + s.title);
@@ -794,6 +791,7 @@ window.GetUI = (function () {
     ], '抓取并分析', async function () {
       const url = (input.value || '').trim();
       if (!/^https?:\/\//i.test(url)) throw new Error('请输入以 http:// 或 https:// 开头的完整地址');
+      if (window.InsightGateway?.offline) throw new Error('严格离线模式已关闭联网抓取');
       const file = await Get.fetchUrl(url);
       await addFiles([file]);
     }));
@@ -851,6 +849,7 @@ window.GetUI = (function () {
         picked = list[0];
       }
       statusLine.textContent = '正在拉取 ' + picked.n + ' 的财报数据…';
+      if (window.InsightGateway?.offline) throw new Error('严格离线模式已关闭联网抓取');
       const r = await Get.fetchModel(picked, function (t) { statusLine.textContent = t; });
       openFinancialModel(r.model);
       closeModal();

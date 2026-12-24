@@ -17,6 +17,8 @@ window.Export = (function () {
       return String(v);
     }
     var s = String(v);
+    if (/^[\s\u0000-\u001f]*[=+@\-＝＋＠－]/u.test(s) &&
+        !/^-\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(s)) s = "'" + s;
     if (/[",\r\n]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
     return s;
   }
@@ -64,8 +66,8 @@ window.Export = (function () {
     (list || []).forEach(function (b, i) {
       if (!b) return;
       if (i > 0) lines.push('');
-      lines.push('## ' + b.title);
-      if (b.note) lines.push('# ' + b.note);
+      lines.push(escCell('## ' + b.title));
+      if (b.note) lines.push(escCell('# ' + b.note));
       lines.push(toCSV(b.columns, b.rows));
     });
     return save(safeName(filename) + '.csv', lines.join('\r\n'), 'text/csv', true);
@@ -227,6 +229,7 @@ window.Export = (function () {
 
   return {
     scenario,
+    escCell: escCell,
     toCSV: toCSV,
     csv: csv,
     text: text,

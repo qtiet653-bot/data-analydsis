@@ -1,38 +1,60 @@
-// server.js — Insight 本地静态服务器（个人版随应用附带，无任何依赖）
-// 用法: node server.js [端口]，默认 8931
+// Node 22+. No external service is started by the launcher.
 'use strict';
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
+const http=require('node:http');
+const {spawn}=require('node:child_process');
+const {createApi}=require('./server/api');
+const {load}=require('./server/static');
+const {Fault,check}=require('./server/policy');
+const {randomUUID}=require('node:crypto');
 
-const ROOT = __dirname;
-const PORT = Number(process.argv[2]) || 8931;
-
-const MIME = {
-  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8', '.csv': 'text/csv; charset=utf-8',
-  '.pdf': 'application/pdf', '.png': 'image/png', '.svg': 'image/svg+xml',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8',
-  '.log': 'text/plain; charset=utf-8', '.map': 'application/json'
-};
-
-http.createServer((req, res) => {
-  let urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
-  if (urlPath === '/') urlPath = '/index.html';
-  // 目录访问回落到该目录下的 index.html（例如 /demo/）
-  if (/\/$/.test(urlPath)) urlPath += 'index.html';
-  const file = path.join(ROOT, urlPath);
-  if (!file.startsWith(path.resolve(ROOT))) { res.writeHead(403); res.end(); return; }
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('404: ' + urlPath); return; }
-    res.writeHead(200, {
-      'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
-      'Cache-Control': 'no-store'
-    });
-    res.end(data);
+function createServer(options={}){
+  const {offline=false,demo=false}=options;
+  const serve=load(__dirname,offline,demo);
+  const api=demo?null:createApi(options);
+  const server=http.createServer({requestTimeout:15000,headersTimeout:10000,maxHeaderSize:8192},async(req,res)=>{
+    const id=randomUUID();
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Referrer-Policy','same-origin');
+    res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+    res.setHeader('X-Frame-Options','DENY');
+    function send(status,data){
+      if(!res.destroyed&&!res.writableEnded)res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify(data));
+    }
+    try{
+      const host='127.0.0.1:'+req.socket.localPort;
+      check(req.headers.host===host&&req.headersDistinct.host.length===1,403,'HOST');
+      check(req.url.startsWith('/')&&!req.url.startsWith('//'),400,'PATH');
+      if(api&&req.url.startsWith('/api/v1/')){
+        send(200,await api.handle(req,res));
+      }else serve(req,res);
+    }catch(e){
+      const f=e instanceof Fault?e:new Fault(500,'INTERNAL');
+      if(f.status===413)res.setHeader('Connection','close');
+      send(f.status,{requestId:f.requestId||id,code:f.code,field:f.field,retryable:[429,502,504].includes(f.status)});
+    }
   });
-}).listen(PORT, '127.0.0.1', () => {
-  console.log('Insight 已启动: http://127.0.0.1:' + PORT + '/index.html  （Ctrl+C 关闭）');
-});
+  server.on('close',()=>api?.dispose());
+  server.launchURL=()=> 'http://127.0.0.1:'+server.address().port+(demo?'/demo/':'/index.html#bootstrap='+api.bootstrap);
+  return server;
+}
+module.exports={createServer};
+if(require.main===module){
+  const args=process.argv.slice(2),demo=args.includes('--demo');
+  if(args.some(x=>!['--offline','--demo','--open'].includes(x)&&!/^\d+$/.test(x))||
+      args.filter(x=>!x.startsWith('--')).length>1)throw Error('Usage: node server.js [port] [--offline] [--demo] [--open]');
+  const port=Number(args.find(x=>!x.startsWith('--'))??(demo?8932:8931));
+  if(!Number.isInteger(port)||port<1||port>65535||demo&&port===8931)throw Error('Invalid port. Use a separate port for demo.');
+  const server=createServer({demo,offline:args.includes('--offline'),scriptToken:process.env.INSIGHT_SCRIPT_TOKEN});
+  server.on('error',e=>{console.error('Insight 启动失败',e.code);process.exitCode=1;});
+  server.listen(port,'127.0.0.1',()=>{
+    const url=server.launchURL();
+    console.log(demo?'只读演示':'Insight 已启动，请在 60 秒内打开一次性链接，请勿分享',url,'（Ctrl+C 关闭）');
+    if(process.platform==='win32'&&args.includes('--open')){
+      const child=spawn(require('node:path').join(process.env.SystemRoot,'explorer.exe'),[url],
+        {stdio:'ignore',env:{SystemRoot:process.env.SystemRoot,USERPROFILE:process.env.USERPROFILE}});
+      child.on('error',()=>console.error('请在浏览器打开上方链接。'));
+      child.unref();
+    }
+  });
+}

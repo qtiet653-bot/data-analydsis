@@ -186,6 +186,7 @@
     if (state.busy) return;
     const ds = await S.getDataset(id);
     if (!ds) { toast('数据集不存在', true); return; }
+    window.InsightGateway?.invalidate();
     state.ds = ds;
     state.messages = (await S.getMessages(id)) || [];
     state.page = 0;
@@ -255,6 +256,7 @@
   }
 
   function showEmpty() {
+    window.InsightGateway?.invalidate();
     state.ds = null;
     $('emptyState').hidden = false;
     $('workspace').hidden = true;
@@ -1047,10 +1049,7 @@
   function exportCSV() {
     if (!state.ds) return;
     const ds = state.ds;
-    const esc = function (v) {
-      const s = String(v === null || v === undefined ? '' : v);
-      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
-    };
+    const esc = window.Export.escCell;
     const lines = [ds.columns.map(function (c) { return esc(c.name); }).join(',')];
     ds.rows.forEach(function (r) {
       lines.push(ds.columns.map(function (c) {
@@ -1325,6 +1324,11 @@
     let demoOn = false;
     if (window.Demo) {
       try { demoOn = await Demo.init(); } catch (e) { demoOn = false; }
+    }
+
+    if (document.documentElement.dataset.demoOnly && !demoOn) {
+      document.body.textContent = '演示包不可用，请返回演示入口。';
+      return;
     }
 
     // 事件绑定
