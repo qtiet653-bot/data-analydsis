@@ -5,8 +5,8 @@ const {createServer}=require('../server');
 async function listen(s){
   s.listen(0,'127.0.0.1');await once(s,'listening');return s.address().port;
 }
-async function fixture(){
-  const model='test-local:1b',requests=[],calls=[];
+async function fixture(model='test-local:1b'){
+  const requests=[],calls=[];
   const state={digest:'a'.repeat(64),capabilities:['completion'],candidate:{tool:'dcf.scenario',args:{growthBp:-200,marginBp:0}}};
   const upstream=http.createServer(async(req,res)=>{
     let text='';for await(const b of req)text+=b;
@@ -20,7 +20,7 @@ async function fixture(){
       if(state.hold)return;
       if(state.redirect){res.writeHead(302,{location:'/other'});res.end();return;}
       const content=state.raw??JSON.stringify(state.candidate);
-      return send({model:state.responseModel||model,usage:{total_tokens:90},choices:[{finish_reason:'stop',message:{role:'assistant',content}}]});
+      return send({model:state.responseModel||model,usage:{total_tokens:90},choices:[{finish_reason:state.finish||'stop',message:{role:'assistant',content}}]});
     }
     res.writeHead(404);res.end();
   });

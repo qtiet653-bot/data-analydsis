@@ -5,7 +5,7 @@ const {spawn}=require('node:child_process');
 const {once}=require('node:events');
 const {createServer}=require('../server');
 const root=path.resolve(__dirname,'..'),env={...process.env};
-const suite=['1','2','3','4','5','51','6','7','8'].map(n=>'tools/pr'+n+'-check.cjs');
+const suite=['1','2','3','4','5','51','6','7','8','81'].map(n=>'tools/pr'+n+'-check.cjs');
 async function run(...args){
   const child=spawn(process.execPath,args,{cwd:root,env,stdio:'inherit'});
   const [code]=await once(child,'exit');

@@ -9,6 +9,7 @@
     OLLAMA_RESPONSE:'本机模型服务响应异常，请检查 Ollama 版本。',GATEWAY_UNAVAILABLE:'请用本机网关的一次性链接进入。',
     MODEL_CHANGED:'模型版本已变化，请重新检查。',PLAN_MISMATCH:'模型调整与原句不一致，已丢弃。请使用规则或手填。',
     OLLAMA_UNAVAILABLE:'无法连接本机 Ollama，仍可使用规则。',INVALID_UPSTREAM:'模型输出未通过校验，请改用规则或手填。',
+    OUTPUT_TRUNCATED:'模型达到生成上限，输出已丢弃。可切换到本机规则或手填。',
     TIMEOUT:'本机响应超时，请重新预览。',EXPIRED:'授权已过期，请重新预览。',TICKET:'授权已失效，请重新预览。',
     BUSY:'已有任务在运行，请稍后重试。',STALE_CONTEXT:'输入已变化，请重新预览。',CHECK_MODEL:'请先检查本地模型。'
   };

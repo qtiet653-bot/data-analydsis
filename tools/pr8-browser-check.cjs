@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 const fixture=require('./pr8-fixture.cjs');
 (async()=>{
-  const f=await fixture();
+  const f=await fixture('qwen3:4b-q4_K_M');
   let browser;
   try{
     browser=await chromium.launch(process.env.INSIGHT_CHROME?{executablePath:process.env.INSIGHT_CHROME}:{});
@@ -55,9 +55,17 @@ const fixture=require('./pr8-fixture.cjs');
     await btn('确认调用本地模型').click();
     await btn('确认调整并试算').waitFor();
     assert.equal(f.calls.length,1);
+    assert.equal(JSON.parse(f.calls[0].text).reasoning_effort,'none');
     assert.ok(!f.calls[0].text.includes('测试工业企业'));
     await growth.fill('15');
     assert.equal(await btn('确认调整并试算').count(),0);
+    f.state.finish='length';
+    await btn('预览本机请求').click();
+    await btn('确认调用本地模型').click();
+    await assistant.getByText(/模型达到生成上限/).waitFor();
+    assert.equal(await growth.inputValue(),'15');
+    assert.equal(await btn('确认调整并试算').count(),0);
+    assert.equal(f.calls.length,2);
     assert.equal(await page.evaluate(async()=>JSON.stringify(await Store.getDataset('pr8-test'))),before);
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
     console.log('PASS PR8 浏览器：澄清、候选、确认试算、事实解释、模拟 Ollama、失效和存储隔离');
