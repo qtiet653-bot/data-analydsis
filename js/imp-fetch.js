@@ -56,6 +56,7 @@ window.Get = (function () {
   /* ---------------- 三大报表 ---------------- */
 
   async function apiGet(params) {
+    if (window.InsightGateway?.offline) throw new Error('严格离线模式已关闭联网抓取');
     const qs = Object.keys(params).map(function (k) { return k + '=' + params[k]; }).join('&');
     const res = await fetch(BASE + '?' + qs, { signal: AbortSignal.timeout(20000) });
     if (!res.ok) throw new Error('数据接口返回 HTTP ' + res.status);
@@ -76,6 +77,7 @@ window.Get = (function () {
 
   /** 拉取单只股票最近 years 年的三大报表，组装为 fin.js 模型 */
   async function fetchFinancials(stock, years) {
+    if (window.InsightGateway?.offline) throw new Error('严格离线模式已关闭联网抓取');
     years = years || 5;
     const code = String(stock.c);
     const thisYear = new Date().getFullYear();
@@ -150,6 +152,7 @@ window.Get = (function () {
 
   /** 实时行情：回填股价 / 总股本 / 市值到 assumptions */
   async function fetchQuote(stock) {
+    if (window.InsightGateway?.offline) throw new Error('严格离线模式已关闭联网抓取');
     const secid = stock.m + '.' + stock.c;
     const url = 'https://push2.eastmoney.com/api/qt/stock/get?secid=' + secid +
       '&fields=f43,f57,f58,f84,f116,f162,f167&fltt=2&invt=2';
@@ -177,6 +180,7 @@ window.Get = (function () {
 
   /** 一站式：搜索 → 三表 → 行情 → 模型（含 price/shares 假设） */
   async function fetchModel(target, onStep) {
+    if (window.InsightGateway?.offline) throw new Error('严格离线模式已关闭联网抓取');
     const step = function (t) { if (onStep) { try { onStep(t); } catch (e) { /* 忽略 */ } } };
     // target 可以是搜索词，也可以是已选中的 {c, m, n} 股票对象
     let stock, hits;
@@ -209,6 +213,7 @@ window.Get = (function () {
   /* ---------------- 任意网址抓取 ---------------- */
 
   async function fetchUrl(url) {
+    if (window.InsightGateway?.offline) throw new Error('严格离线模式已关闭联网抓取');
     let res;
     try {
       res = await fetch(url, { mode: 'cors', signal: AbortSignal.timeout(30000) });

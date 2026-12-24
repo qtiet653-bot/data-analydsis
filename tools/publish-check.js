@@ -55,7 +55,7 @@ const OPT = {
 /* 脚本加载顺序即依赖顺序（fin-ui / peer / calcdoc 依赖前面的模块挂在 window 上）。
  * 新增脚本时同步更新这张表，检查器会拦住顺序错误。 */
 const EXPECTED_ORDER = [
-  'assets/pdfjs/pdf.min.js',
+  'js/gateway.js', 'assets/pdfjs/pdf.min.js',
   'js/data.js', 'js/kit.js', 'js/charts.js', 'js/engine.js', 'js/store.js', 'js/demo.js', 'js/backup.js',
   'js/fin-core.js', 'js/fin.js', 'js/fin-snapshot.js', 'js/scenario.js', 'js/modeling.js', 'js/bench.js', 'js/peer.js', 'js/calcdoc.js', 'js/export.js', 'js/modeling-ui.js', 'js/fin-ui.js',
   'js/imp-detect.js', 'js/imp-parse.js', 'js/imp-xlsx.js', 'js/imp-text.js', 'js/imp-analyze.js',
@@ -138,6 +138,13 @@ function checkLocal() {
   const unref = jsFiles.filter(function (f) { return order.indexOf('js/' + f) < 0; });
   add('local', '未被 index.html 引用的脚本', unref.length ? 'WARN' : 'PASS', unref.length ? unref.join(', ') + '（确认是否为遗留文件）' : '无');
 
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir,'server/public.json'),'utf8'));
+  const required = ['index.html', ...res.index.scripts, ...res.index.assets, 'assets/stocks.json', 'assets/pdfjs/pdf.worker.min.js'];
+  const mismatch = required.filter(f => !manifest.includes(f)).concat(manifest.filter(f =>
+    !/^(index\.html|js\/[^/]+\.js|assets\/(styles\.css|stocks\.json|pdfjs\/.+)|samples\/[^/]+)$/.test(f) ||
+    f.split('/').includes('..') || !fs.existsSync(path.join(dir,f))));
+  check('local', '本机网关静态清单', !mismatch.length && new Set(manifest).size === manifest.length,
+    mismatch.length ? mismatch.join('、') : manifest.length + ' 个文件');
   return res;
 }
 

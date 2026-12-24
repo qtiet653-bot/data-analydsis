@@ -89,7 +89,7 @@ window.FinUI = (function () {
 
   function canLeave() { return !window.ModelingUI || ModelingUI.canLeave(); }
   function cancelPending(){clearTimeout(saveTimer);saveTimer=null;}
-  function leave() { cancelPending(); if(window.ModelingUI)ModelingUI.clear(); }
+  function leave() { window.InsightGateway?.invalidate(); cancelPending(); if(window.ModelingUI)ModelingUI.clear(); }
   function show(m) {
     if(!canLeave())return false;
     leave();
