@@ -1,0 +1,10 @@
+'use strict';
+delete process.env.DEEPSEEK_API_KEY;
+delete process.env.INSIGHT_SCRIPT_TOKEN;
+const {createServer}=require('../server');
+const {watch,open}=require('../server/browser-launch');
+if(process.platform!=='win32')throw Error('Use the Windows launcher');
+const server=createServer({offline:true});
+watch(server);
+server.on('error',e=>{console.error('S00',e.code);process.exitCode=1;});
+server.listen(8939,'127.0.0.1',()=>open(server,true));

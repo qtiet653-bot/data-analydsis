@@ -39,9 +39,11 @@ function prepare(input,provider){
   }
   // Control B uses the original prompt. Choose the option before preview and ticketing.
   const qwen4b=providerId==='ollama'&&model==='qwen3:4b-q4_K_M';
-  const system=plan?planPrompt:explainPrompt;
+  const system=plan?planPrompt+(providerId==='deepseek'?
+    '例如营收增速下降 1 个百分点，仅输出 {"tool":"dcf.scenario","args":{"growthBp":-100,"marginBp":0}}。':''):explainPrompt;
   const body=JSON.stringify({model,stream:false,temperature:0,response_format:{type:'json_object'},max_tokens:limits.outputTokens,
     messages:[{role:'system',content:system},{role:'user',content}],
+    ...(providerId==='deepseek'?{thinking:{type:'disabled'}}:{}),
     ...(qwen4b?{reasoning_effort:'none'}:{})});
   check(Buffer.byteLength(body)<=limits.requestBytes,413,'TOO_LARGE');
   return {body,providerId,model,digest:provider?.digest,expected,task:input.task,contextDigest:input.contextDigest,facts};
@@ -76,18 +78,21 @@ function mockTransport(port,body,signal){
     req.end(body);
   });
 }
-async function execute(job,port,timeoutMs,ollama){
+async function execute(job,port,timeoutMs,adapter){
   const timer=setTimeout(()=>job.controller.abort(new Fault(504,'TIMEOUT')),timeoutMs);
   const {signal}=job.controller;
   try{
-    const reply=ollama?await ollama.complete(job,signal):await mockTransport(port,job.body,signal);
+    const reply=adapter?await adapter.complete(job,signal):await mockTransport(port,job.body,signal);
     signal.throwIfAborted();
     const used=reply?.usage?.total_tokens;
     return {requestId:job.requestId,contextDigest:job.contextDigest,...decode(reply,job),
-      ...(ollama?{model:job.model,digest:job.digest,tokens:Number.isSafeInteger(used)&&used>=0?used:null}:{})};
+      ...(job.receipt?{receipt:job.receipt}:{}),
+      ...(adapter?{model:job.model,digest:job.digest,tokens:Number.isSafeInteger(used)&&used>=0?used:null}:{})};
   }catch(e){
     if(signal.aborted)throw signal.reason;
-    if(ollama&&e instanceof Fault&&['MODEL_CHANGED','MODEL_NOT_LOCAL','MODEL_MISSING','OLLAMA_UNAVAILABLE','PLAN_MISMATCH','OUTPUT_TRUNCATED'].includes(e.code))throw e;
+    if(adapter&&e instanceof Fault&&[
+      'CLOUD_FORMAT','CLOUD_AUTH','CLOUD_BALANCE','CLOUD_RATE','CLOUD_MODEL','CLOUD_ID','REVIEW_REQUIRED',
+      'USAGE_UNKNOWN','LEDGER','RESERVATION','REQUOTE','BUDGET_LIMIT','MODEL_CHANGED','MODEL_NOT_LOCAL','MODEL_MISSING','OLLAMA_UNAVAILABLE','PLAN_MISMATCH','OUTPUT_TRUNCATED'].includes(e.code))throw e;
     throw new Fault(502,'INVALID_UPSTREAM');
   }finally{clearTimeout(timer);}
 }
