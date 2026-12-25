@@ -1793,3 +1793,10 @@ table.calc-mini td { padding: 4px 8px; white-space: nowrap; }
 .fa-inner .mw-fields input { flex:1 1 270px; }
 .fa-inner .mw-actions:empty,.fa-output:empty { display:none; }
 .fa-inner .mw-json { white-space:pre-wrap; word-break:break-word; }
+
+/* PR9 · cloud review */
+.fa-cloud:not([hidden]),.fa-cloud-preview { display:grid; gap:8px; padding:12px 14px; border:1px solid var(--accent); border-radius:10px; overflow-wrap:anywhere; }
+.fa-cloud .mw-note,.fa-cloud-preview .mw-note { margin:4px 0; }
+.fa-cloud .fa-consent { display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; }
+.fa-cloud .fa-consent input { width:16px; height:16px; flex-shrink:0; }
+.fa-cloud p:empty { display:none; }

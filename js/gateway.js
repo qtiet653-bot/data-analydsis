@@ -23,6 +23,26 @@
     history.replaceState(null,'',location.pathname+location.search);
     session=call('/session','POST',{code:match[1]}).catch(()=>null);
   }
+  // Verify the HttpOnly cookie immediately after login, before any user input.
+  // Only the explicit Windows launcher asks for this read-only round trip.
+  const probe=enabled&&location.search==='?sessionCheck=1';
+  if(probe||(enabled&&flags.cloud==='deepseek'&&location.search==='?cloudStart=1')){
+    const verify=async login=>{
+      if(login&&!(await login))return null;
+      const auth=await call('/session','GET');
+      if(probe)await call('/providers','GET',undefined,auth.csrf);
+      return auth;
+    };
+    session=verify(session).catch(()=>null);
+    if(probe)session.then(auth=>{
+      const note=document.createElement('dialog');
+      note.style.cssText='max-width:min(90vw,510px);padding:28px;border:1px solid #e4e7ec;border-radius:16px;line-height:1.8;color:#101828';
+      note.textContent=auth?'本机会话检查通过。请关闭此测试页，回到终端按 Ctrl+C 停止检查。':
+        '本机会话检查失败。请查看终端状态码。此检查未连接模型。';
+      document.body.append(note);note.showModal();
+      document.title=auth?'PASS SESSION':'SESSION ERROR';
+    });
+  }
   async function request(path,method,body){
     if(!session)session=call('/session','GET').catch(()=>null);
     const auth=await session;
@@ -63,7 +83,7 @@
     return Promise.resolve();
   }
   window.addEventListener('pagehide',invalidate);
-  window.InsightGateway=Object.freeze({offline,
+  window.InsightGateway=Object.freeze({offline,cloud:enabled&&!offline&&flags.cloud==='deepseek',
     checkOllama:()=>request('/providers/ollama/check','POST',{}),
     providers:()=>request('/providers','GET'),valuation:input=>request('/valuations','POST',input),
     preview,confirm,invalidate});

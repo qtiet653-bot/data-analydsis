@@ -4,10 +4,12 @@ const {annual}=require('../js/fin-core');
 const {limits,Fault,check,exact,secret,matches,read,authorize}=require('./policy');
 const {prepare,execute}=require('./tasks');
 
-function createApi({scriptToken,mockPort,ollama,timeoutMs=limits.timeoutMs,now=Date.now,offline=false}={}){
+function createApi({scriptToken,mockPort,ollama,cloud,cloudTimeoutMs=30000,timeoutMs=limits.timeoutMs,now=Date.now,offline=false}={}){
   if(scriptToken&&!/^[A-Za-z0-9_-]{32,128}$/.test(scriptToken))throw Error('Invalid INSIGHT_SCRIPT_TOKEN');
   if(mockPort!==undefined&&(!Number.isInteger(mockPort)||mockPort<1||mockPort>65535))throw Error('Invalid mock port');
   if(ollama&&(!offline||mockPort))throw Error('Ollama requires an isolated offline gateway');
+  if(cloud&&(offline||ollama||mockPort))throw Error('Isolate cloud mode');
+  const adapter=cloud||ollama;
   let checking=false;
   const bootstrap=secret(),expires=now()+60000;
   let session=null,expiryTimer=null;
@@ -30,26 +32,36 @@ function createApi({scriptToken,mockPort,ollama,timeoutMs=limits.timeoutMs,now=D
     return session;
   }
   function providers(){
+    if(cloud){
+      const info=cloud.capabilities();
+      return {mode:'cloud',offline:false,limits:{...limits,timeoutMs:cloudTimeoutMs,cloudBudget:info.budget.capNano/1e9},providers:[info]};
+    }
     if(ollama)return {mode:'local',offline,limits,providers:[ollama.capabilities()]};
     return {mode:mockPort?'mock':'off',offline,limits,
       providers:mockPort?[{providerId:'mock',modelAlias:'mock-v1',ready:true,tasks:['plan','explain']}]:[]};
   }
   async function task(s,route,input,res){
-    check(mockPort||ollama,403,'AI_DISABLED');
+    check(mockPort||adapter,403,'AI_DISABLED');
     check(!checking,429,'BUSY');
     const old=s.job;
     if(route==='preview'){
       check(!old?.promise,429,'BUSY');
       cancel(old);
-      const provider=ollama?.capabilities();
+      const provider=adapter?.capabilities();
+      if(cloud){
+        check(input?.nonSensitive===true,403,'LOCAL_ONLY');
+        const {nonSensitive,...rest}=input;
+        input=rest;
+      }
       if(provider)check(provider.ready,409,'CHECK_MODEL');
       const job={...prepare(input,provider),requestId:randomUUID(),ticket:secret(),expires:now()+limits.ticketSeconds*1000};
+      if(cloud)job.quote=cloud.quote();
       job.expiry=setTimeout(()=>{
         if(s.job===job&&!job.promise)s.job=null;
       },limits.ticketSeconds*1000).unref();
       s.job=job;
       return {requestId:job.requestId,ticket:job.ticket,expires:job.expires,body:job.body,
-        contextDigest:job.contextDigest,providerId:job.providerId,modelAlias:job.model,digest:job.digest,costUpperBound:0};
+        contextDigest:job.contextDigest,providerId:job.providerId,modelAlias:job.model,digest:job.digest,costUpperBound:job.quote?.limitNano/1e9||0,...(cloud?{quote:job.quote,endpoint:provider.endpoint}:{})};
     }
     check(exact(input,['requestId','ticket']),400,'CONFIRM_FORMAT');
     check(old&&old.task===route&&old.requestId===input.requestId&&matches(input.ticket,old.ticket),409,'TICKET');
@@ -62,7 +74,7 @@ function createApi({scriptToken,mockPort,ollama,timeoutMs=limits.timeoutMs,now=D
     const abort=()=>{if(!res.writableEnded)cancel(old);};
     res.once('close',abort);
     const start=now();
-    old.promise=execute(old,mockPort,timeoutMs,ollama).finally(()=>{
+    old.promise=execute(old,mockPort,cloud?cloudTimeoutMs:timeoutMs,adapter).finally(()=>{
       res.off('close',abort);
       if(s.job===old)s.job=null;
     });
@@ -70,7 +82,7 @@ function createApi({scriptToken,mockPort,ollama,timeoutMs=limits.timeoutMs,now=D
     try{const result=await old.promise;tokens=result.tokens??null;return result;}
     catch(e){status=e.code;e.requestId=old.requestId;throw e;}
     finally{
-      log.push({requestId:old.requestId,task:route,elapsedMs:now()-start,status,...(ollama?{tokens}:{})});
+      log.push({requestId:old.requestId,task:route,elapsedMs:now()-start,status,...(adapter?{tokens:old.receipt?.usage.total??tokens}:{})});
       if(log.length>100)log.shift();
     }
   }

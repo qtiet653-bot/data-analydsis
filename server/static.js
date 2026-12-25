@@ -7,7 +7,7 @@ const mime={html:'text/html',css:'text/css',js:'text/javascript',json:'applicati
   ttf:'font/ttf',pfb:'application/octet-stream',bcmap:'application/octet-stream'};
 
 // Snapshot trusted files at startup. Request paths are only lookup keys.
-function load(root,offline,demo){
+function load(root,offline,demo,cloud=false){
   const base=fs.realpathSync(root),files=new Map();
   for(const name of demo?manifest.concat(demoFiles):manifest){
     let file=base;
@@ -17,6 +17,9 @@ function load(root,offline,demo){
     }
     if(!fs.statSync(file).isFile()||fs.realpathSync(file)!==file)throw Error('Invalid static file: '+name);
     let data=fs.readFileSync(file);
+    if(name==='index.html'&&cloud){
+      data=Buffer.from(data.toString().replace('<html lang="zh-CN">','<html lang="zh-CN" data-cloud="deepseek">'));
+    }
     if(name==='index.html'&&(offline||demo)){
       data=Buffer.from(data.toString().replace('<html lang="zh-CN">','<html lang="zh-CN" data-offline="true"'+(demo?' data-demo-only="true"':'')+'>'));
     }

@@ -70,7 +70,7 @@
   root.addEventListener('beforeunload',e=>{if(state?.dirty||state?.busy){e.preventDefault();e.returnValue='';}});
   function active(s){return state===s;}
   async function init(model){
-    const s={id:model.id,seq:0,busy:true,dirty:false,undo:[],snapshot:null,bundle:null,stale:true,error:'',readOnly:false,parentId:null,old:false,conflict:false,storage:'',area:M.empty(),token:root.Store.token(model)};
+    const s={id:model.id,localOnly:!!(model.sensitive||model.localOnly),seq:0,busy:true,dirty:false,undo:[],snapshot:null,bundle:null,stale:true,error:'',readOnly:false,parentId:null,old:false,conflict:false,storage:'',area:M.empty(),token:root.Store.token(model)};
     state=s;render();
     try{
       s.storage=(await root.Store.usage()).mode;
