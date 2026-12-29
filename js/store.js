@@ -90,12 +90,15 @@ window.Store = (function () {
     });
   }
   function read(req,fn,abort){req.onsuccess=()=>{try{fn(req.result);}catch(e){abort(e);}};}
-  function edited(incoming,current,existing){
+  function edited(incoming,current,existing,allowCloud){
     if(incoming.type!=='financial'&&current?.type!=='financial')return incoming;
     if(existing||current){
       if(!current||!existing||current.type!==incoming.type||token(current)!==token(incoming))throw conflict();
     }else if(token(incoming)!==null)throw conflict();
     const next={...incoming,_insightRevision:fresh()};
+    // A normal edit or a legacy writer cannot silently relax a project's AI policy.
+    if(current?.sensitive)next.sensitive=true;
+    if(current?.localOnly&&!allowCloud)next.localOnly=true;
     delete next.modeling;
     if(current?.modeling)next.modeling=current.modeling;
     return next;
@@ -108,14 +111,14 @@ window.Store = (function () {
     let saved;
     if(!db||useFallback){
       const all=ls();all.datasets=all.datasets||{};
-      saved=edited(incoming,all.datasets[ds.id],existing);
+      saved=edited(incoming,all.datasets[ds.id],existing,opts.allowCloud===true);
       if(saved.modeling)throw Error('降级存储不能修改含建模修订的项目');
       all.datasets[ds.id]=saved;
       if(!lsSave(all))throw Error('本地存储空间不足，未保存');
     }else{
       saved=await atomic(db,[ST_DATASETS],'readwrite',(t,done,abort)=>{
         const s=t.objectStore(ST_DATASETS);
-        read(s.get(incoming.id),current=>{const next=edited(incoming,current,existing);s.put(next);done(next);},abort);
+        read(s.get(incoming.id),current=>{const next=edited(incoming,current,existing,opts.allowCloud===true);s.put(next);done(next);},abort);
       });
     }
     if(saved.type==='financial'){ds._insightRevision=saved._insightRevision;if(saved.modeling)ds.modeling=saved.modeling;}

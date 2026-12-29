@@ -108,8 +108,9 @@
     });});
     async function fresh(n){
       if(!active(n))return false;
-      if(s.token!==null){
+      if(s.token!==null||(cloud()&&root.Store?.getDataset)){
         const current=await root.Store.getDataset(s.id);
+        if(cloud()&&(current?.localOnly||current?.sensitive))throw Error('LOCAL_ONLY');
         if(!current||root.Store.token(current)!==s.token)throw Error('项目版本已变化，请重载后再试。');
       }
       return active(n);

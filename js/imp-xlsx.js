@@ -144,7 +144,8 @@ window.ImpXlsx = (function () {
     return y + '-' + Kit.pad(mo) + '-' + Kit.pad(dd);
   }
 
-  async function parse(arrayBuffer) {
+  async function parse(arrayBuffer, options = {}) {
+    const research = options.research === true;
     if (!supported()) {
       throw new Error('当前浏览器不支持解压（DecompressionStream）。请用 Chrome/Edge 103+，或把工作簿另存为 CSV 后导入');
     }
@@ -153,6 +154,7 @@ window.ImpXlsx = (function () {
     if (!wbXml) throw new Error('没有找到 xl/workbook.xml，可能不是 .xlsx 文件');
 
     const wb = xmlDoc(wbXml);
+    if (research && ['1','true'].includes(attr(tag(wb, 'workbookPr')[0] || {attributes:[]}, 'date1904'))) throw Error('请先将 1904 日期系统工作簿转为 CSV');
     const relsXml = await textOf(arrayBuffer, entries, 'xl/_rels/workbook.xml.rels');
     const rels = {};
     if (relsXml) {
@@ -189,18 +191,20 @@ window.ImpXlsx = (function () {
       target = String(target).replace(/^\/?xl\//, '').replace(/^\.\//, '');
       const path = 'xl/' + target;
       const xml = await textOf(arrayBuffer, entries, path);
+      if (!xml && research) throw Error('无法读取工作表');
       if (!xml) continue;
       if (sheets.length >= 12) break;
-      sheets.push({ name: name, table: parseSheet(xml, shared, styleDate) });
+      sheets.push({ name: name, table: parseSheet(xml, shared, styleDate, research) });
     }
 
     if (!sheets.length) throw new Error('工作簿里没有可读取的工作表');
     return { sheets: sheets, hidden: sheetNodes.length - sheets.length };
   }
 
-  function parseSheet(xml, shared, styleDate) {
+  function parseSheet(xml, shared, styleDate, research) {
     const doc = xmlDoc(xml);
     const rowsNodes = tag(doc, 'row');
+    if (research && (rowsNodes.length>MAX_ROWS || tag(doc,'f').length)) throw Error('研究表须为数值粘贴，无公式，含表头最多 50000 行');
     const grid = [];
     let maxCol = -1;
 
@@ -209,11 +213,13 @@ window.ImpXlsx = (function () {
       let r = rowIndex(attr(rNode, 'r'));
       if (r < 0) r = i;
       const cells = rNode.getElementsByTagName('c');
+      if (research && (r>=MAX_ROWS || grid[r] || cells.length>MAX_COLS)) throw Error('研究表行列超限或行号重复');
       const row = [];
       for (let j = 0; j < cells.length && j < MAX_COLS; j++) {
         const c = cells[j];
         let ci = colIndex(attr(c, 'r'));
         if (ci < 0) ci = j;
+        if (research && (ci>=MAX_COLS || row[ci]!==undefined || attr(c,'t')==='e')) throw Error('研究表有错误单元格、重复列或超过 60 列');
         if (ci >= MAX_COLS) continue;
         row[ci] = cellValue(c, shared, styleDate);
         if (ci > maxCol) maxCol = ci;
@@ -244,6 +250,10 @@ window.ImpXlsx = (function () {
       const s = String(v).trim();
       return s || ('列' + (i + 1));
     });
+    if (research) {
+      const matrix = cleaned.map(line=>line.map(v=>String(v??'').trim()));
+      return {matrix};
+    }
     const uniq = {};
     const headers = header.map(function (h) {
       if (!uniq[h]) { uniq[h] = 1; return h; }

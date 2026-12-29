@@ -97,6 +97,8 @@
     const s=state,can=!!valid(),status=host.querySelector('[data-mw-status]');
     if(status){status.textContent=s.busy?'处理中…':s.error|| (s.conflict?'版本冲突：保留草稿，重新加载后再试':s.stale?'草稿未试算 / 已失效；上次结果仅供查看':s.readOnly?'历史修订 · 只读':s.dirty?'试算完成 · 未保存':'试算完成');status.className='mw-status'+(s.error||s.conflict?' mw-warn':'');}
     host.querySelectorAll('[data-mw-export]').forEach(el=>el.disabled=!can||!s.draft?.confirmed);
+    const linked=host.querySelector('[data-mw-linked]');
+    if(linked)linked.disabled=!can||!s.draft?.confirmed||!!s.conflict||!!s.old||!s.bundle?.run.result.ok;
     const save=host.querySelector('[data-mw-save]');if(save)save.disabled=!can||s.readOnly||s.conflict||!s.draft?.confirmed||s.storage!=='IndexedDB'||demo()||!s.draft.name.trim()||!s.draft.reason.trim()||knownFinancial();
     const res=host.querySelector('[data-mw-result]');if(res){res.classList.toggle('mw-stale',s.stale);res.setAttribute('aria-label',s.stale?'已失效，仅供查看':'当前试算结果');}
     const undo=host.querySelector('[data-mw-undo]');if(undo)undo.disabled=s.readOnly||s.busy||!s.undo.length;
@@ -163,6 +165,25 @@
     }catch(e){s.error=e.message;s.conflict=e.code==='CONFLICT';}
     finally{s.busy=false;if(active(s))render();}
   }
+  async function changePrivacy(){
+    const s=state;
+    if(!s||s.busy||demo()||project.sensitive)return;
+    const enabled=!s.localOnly;
+    if(!enabled&&!root.confirm('取消限制后可逐次授权云端助手。确认项目可用于云端预览？'))return;
+    s.busy=true;s.assistantMode='rules';s.question='';render();
+    try{
+      const current=await root.Store.getDataset(s.id);
+      if(!active(s))return;
+      if(!current||current.sensitive||root.Store.token(current)!==s.token)throw Error('项目已变化，请先重载版本列表');
+      const row=await root.Store.saveDataset({...current,localOnly:enabled},{existing:true,allowCloud:!enabled});
+      if(!active(s))return;
+      s.token=root.Store.token(row);s.localOnly=enabled;
+      project._insightRevision=s.token;project.localOnly=enabled;
+      hooks.onSaved?.(row);hooks.toast?.(enabled?'已禁用此项目的云端助手':'已恢复逐次授权');
+    }catch(e){
+      s.localOnly=true;s.conflict=true;s.error='权限设置未保存，当前窗口已禁用云端。请重载版本列表。'+e.message;
+    }finally{s.busy=false;if(active(s))render();}
+  }
   async function reload(){
     const s=state;if(!s||s.busy)return;
     s.busy=true;render();
@@ -172,6 +193,7 @@
       const change=await M.changed(s.snapshot,latest);
       if(!active(s))return;
       s.area=area;s.token=root.Store.token(latest);s.old=change.changed;s.conflict=false;s.error='';
+      s.localOnly=!!(latest.sensitive||latest.localOnly);s.assistantMode='rules';s.question='';
       if(s.parentId&&!area.scenarios.some(r=>r.id===s.parentId)){s.parentId=null;s.selected=null;}
       // Replace the financial view with the latest authoritative row, not just its token.
       project=latest;hooks.onReload?.(latest);
@@ -299,6 +321,10 @@
       H('div',{class:'mw-fields'},[draftInput('growthBp','全期营收增速冲击（bp）',{'aria-label':'营收增速冲击'}),draftInput('marginBp','全期 EBIT 利润率冲击（bp）',{'aria-label':'EBIT 利润率冲击'})]),
       note('冲击在生效逐年假设上加一次；100 bp = 1 个百分点。'),
       H('div',{class:'mw-actions'},[H('button',{class:'btn-solid sm',text:'运行试算','data-mw-trial':'1',onclick:trial}),H('button',{class:'btn-ghost sm',text:'撤销上次编辑','data-mw-undo':'1',onclick:()=>{if(s.undo.length){s.draft=s.undo.pop();s.stale=true;s.error='';s.dirty=true;render();}}}),H('span',{'data-mw-status':'1',role:'status'})])]),
+      ...(!demo()?[H('div',{class:'mw-actions'},[
+        button(s.localOnly?'恢复云端逐次授权':'禁用本项目云端助手',changePrivacy,s.busy||s.conflict||!!project.sensitive),
+        note((s.localOnly?'仅限本机助手':'云端仍需逐次授权')+' · 仅控制此项目的金融助手，无法撤回已发请求')
+      ])]:[]),
       ...(!s.busy&&!demo()&&!s.readOnly&&!knownFinancial()&&root.AssistantUI?[
         (assistant=root.AssistantUI.mount(s,{H,button,note,table,pct,parseDraft,valid,
           apply(args){
@@ -312,6 +338,8 @@
       panel('保存与导出',[H('div',{class:'mw-fields'},[draftInput('name','情景名称',{'aria-label':'情景名称',maxlength:'120',inputmode:'text'},false),draftInput('reason','假设理由',{'aria-label':'假设理由',maxlength:'1000',inputmode:'text'},false)]),
         note('保存追加新修订，不覆盖历史；试算或保存不修改原财务报表。JSON 可独立校验回放。'),
         H('div',{class:'mw-actions'},[H('button',{class:'btn-solid sm',text:'保存新修订','data-mw-save':'1',onclick:save}),
+          ...(!demo()&&!knownFinancial()&&root.Lab?[H('button',{class:'btn-ghost sm',text:'带入三表预览','data-mw-linked':'1',
+            onclick:()=>{if(active(s)&&valid()&&s.draft.confirmed&&!s.conflict&&!s.old)root.Lab.open({snapshot:s.snapshot,result:s.bundle.run.result});}})]:[]),
           ...['csv','md','json'].map((k,i)=>H('button',{class:'btn-ghost sm',text:['导出 CSV','导出 Markdown','导出 JSON'][i],'data-mw-export':k,onclick:()=>download(k)}))])]));
     updateStatus();
   }
