@@ -73,6 +73,14 @@ const {once}=require('node:events');
     await page.getByLabel('情景名称',{exact:true}).fill('试算 A');
     await page.getByLabel('假设理由',{exact:true}).fill('测试回放');
     await button('运行试算');await el('[data-mw-status]').filter({hasText:'试算完成'}).waitFor();
+    const bridge=el('.mw-bridge');
+    await click('.mw-bridge summary');
+    assert.equal(await el('.mw-bridge > div').count(),8);
+    assert.match(await bridge.innerText(),/− \(-140,000,000\)/);
+    assert.match(await bridge.innerText(),/820,000,000 ≈ 15\.41/);
+    await page.setViewportSize({width:390,height:768});
+    assert(await bridge.evaluate(b=>b.scrollWidth<=b.clientWidth));
+    await page.setViewportSize({width:1366,height:768});
     const proof=el('.mw-proof');
     assert.match(await proof.innerText(),/2026 年 · FCFF/);
     await el('[data-proof=pv]').nth(1).press('Enter');
@@ -82,6 +90,7 @@ const {once}=require('node:events');
     assert.match(await proof.innerText(),/17.899565%/);
     await growth.fill('-100');
     assert(await proof.isHidden());
+    assert(await bridge.isHidden());
     assert(await el('[data-proof=fcff]').first().isDisabled());
     await button('撤销上次编辑');
     assert.equal(await growth.inputValue(),'-200');
@@ -104,7 +113,29 @@ const {once}=require('node:events');
     await click('#wbMenu');await click('#wbGo');await click('#wbTop');
     await click('[data-wb-target=labOpen]');await el('dialog.lab-dialog').waitFor();
     await page.keyboard.press('Escape');
+    await page.setViewportSize({width:1366,height:768});
+    page.removeAllListeners("dialog");
+    page.on("dialog",d=>d.accept());
+    for(const [id,patch,reason] of [
+      ['debt',{useBorrowingsProxy:false},'净债务未核实'],
+      ['shares',{shares:null},'缺少可核验股数'],
+      ['price',{price:null},'缺少可用现价']
+    ]){
+      await page.evaluate(async ({id,patch})=>{
+        const m=Fin.sampleModel();
+        m.id=id;m.name='缺项-'+id;
+        Object.assign(m.assumptions,{wacc:0.09},patch);
+        await Store.saveDataset(m);
+      },{id,patch});
+      await page.reload({timeout:20000});
+      await el('.wb-row').filter({hasText:'缺项-'+id}).click();
+      await button('情景建模');await click('.mw-confirm input');
+      await button('运行试算');await click('.mw-bridge summary');
+      assert((await bridge.innerText()).includes(reason),id+' missing reason');
+      assert.match(await el('.mw-bridge > div').nth(3).innerText(),/≈/);
+    }
     assert.deepEqual(errors,[]);
+    console.log('PASS PR11 · forecast / valuation / stale / undo / partial outputs');
     console.log('PASS PR10 · classic / home / glass / filters / dirty draft / single revision / responsive / offline');
   }finally{await browser?.close();server.closeAllConnections();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

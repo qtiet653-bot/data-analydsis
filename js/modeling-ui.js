@@ -101,6 +101,8 @@
     if(linked)linked.disabled=!can||!s.draft?.confirmed||!!s.conflict||!!s.old||!s.bundle?.run.result.ok;
     const save=host.querySelector('[data-mw-save]');if(save)save.disabled=!can||s.readOnly||s.conflict||!s.draft?.confirmed||s.storage!=='IndexedDB'||demo()||!s.draft.name.trim()||!s.draft.reason.trim()||knownFinancial();
     const res=host.querySelector('[data-mw-result]');if(res){res.classList.toggle('mw-stale',s.stale);res.setAttribute('aria-label',s.stale?'已失效，仅供查看':'当前试算结果');}
+    const bridge=host.querySelector('.mw-bridge');
+    if(bridge)bridge.hidden=!can;
     const proof=host.querySelector('.mw-proof');
     if(proof)proof.hidden=!can;
     host.querySelectorAll('.mw-cell').forEach(btn=>btn.disabled=!can);
@@ -316,6 +318,40 @@
     if(p.rows.length)inspect(0,'fcff',grid.querySelector('[data-proof=fcff]'));
     return area;
   }
+  // Display only. Preserve signed values and the recorded result of this run.
+  function valuationSteps(p){
+    const n=number, rate=pct, last=p.rows.at(-1), years=p.rows.length;
+    const term='('+rate(p.wacc)+' − ('+rate(p.terminalGrowth)+'))';
+    const equityGap=p.netDebt==null?'净债务未核实，保留企业价值':'股权价值不可用';
+    const shareGap=p.equityValue==null?equityGap:p.shares==null?'缺少可核验股数':'每股价值不可用';
+    function step(title,formula,values,value,gap,format=n){
+      return [title,formula,Number.isFinite(value)?values+' ≈ '+format(value):gap];
+    }
+    return [
+      step('预测期现值（元）','各年 FCFF 现值之和',p.rows.map(r=>n(r.pv)).join(' + '),p.pvFcff,'预测期现值不可用'),
+      step('终值（元）','末年 FCFF × (1 + 永续增速) ÷ (WACC − 永续增速)',
+        n(last.fcff)+' × (1 + '+rate(p.terminalGrowth)+') ÷ '+term,p.tv,'终值不可用'),
+      step('终值现值（元）','终值 ÷ (1 + WACC) ^ 预测年数',n(p.tv)+' ÷ (1 + '+rate(p.wacc)+') ^ '+years,p.pvTv,'终值现值不可用'),
+      step('企业价值（元）','预测期现值 + 终值现值',n(p.pvFcff)+' + '+n(p.pvTv),p.ev,'企业价值不可用'),
+      step('股权价值（元）','企业价值 − 净债务',n(p.ev)+' − ('+n(p.netDebt)+')',p.equityValue,equityGap),
+      step('每股价值（元/股）','股权价值 ÷ 股数（股）',n(p.equityValue)+' ÷ '+n(p.shares),p.perShare,shareGap),
+      step('相对现价','每股价值 ÷ 现价 − 1',n(p.perShare)+' ÷ '+n(p.price)+' − 1',p.upside,
+        p.perShare==null?shareGap:p.price==null?'缺少可用现价':'相对现价不可用',rate),
+      step('终值占比','终值现值 ÷ 企业价值',n(p.pvTv)+' ÷ '+n(p.ev),p.tvShare,
+        p.ev<=0?'企业价值非正，不展示占比':'占比不可用',rate)
+    ];
+  }
+  function valuationEvidence(s,p){
+    const coverage={borrowingsOnly:'仅借款代理，未覆盖全部有息负债',reportedTotal:'已披露有息负债总额'};
+    return H('details',{class:'mw-bridge'},[
+      H('summary',{text:'查看估值推导 · 从现金流到每股价值'}),
+      note('联合情景 · '+p.basePeriod+' 年基准 · '+s.snapshot.snapshotId.slice(0,16)+'… · '+(coverage[p.debtCoverage]||'债务口径待核验')),
+      ...valuationSteps(p).map(([title,formula,values])=>H('div',{},[
+        H('strong',{text:title}),H('span',{text:formula}),H('span',{text:values})
+      ])),
+      note('代入值已舍入，结果按原精度计算。负净债务按负数扣减。股价日期 '+(p.basis.marketMeta?.price?.asOf||'待核验')+'，股数日期 '+(p.basis.marketMeta?.shares?.asOf||'待核验')+'。')
+    ]);
+  }
   function resultPanel(s){
     const b=s.bundle;if(!b)return H('div',{class:'mw-empty',text:'确认冻结基准，编辑假设后点击「运行试算」。'});
     const p=b.run.result,a=b.run.attribution,c=b.comparison,sens=b.sensitivity;
@@ -323,6 +359,7 @@
       panel('估值结果 · '+(p.publicationStatus==='ready'?'可供正式复核':'待核验 / 机械试算'),[
         ...(p.publicationStatus!=='ready'?[H('p',{class:'mw-warn',text:'正式估值未通过审核条件。下方仅展示机械计算结果，非正式估值结论。'})]:[]),
         H('div',{class:'mw-values'},[['企业价值 EV',money(p.ev)],['股权价值',money(p.equityValue)],['每股价值',number(p.perShare)],['相对现价',pct(p.upside)],['终值现值',money(p.pvTv)],['终值占比',pct(p.tvShare)]].map(([k,v])=>H('div',{},[H('span',{text:k}),H('strong',{text:v})]))),
+        valuationEvidence(s,p),
         note('层级：'+p.level+' · WACC '+pct(p.wacc)+'（'+p.waccSource+'） · 永续增速 '+pct(p.terminalGrowth)+' · 估值时点 '+p.basis.valuationDate+(p.assumedYearEnd?'（假定年末）':'')+' · 诊断：'+(p.diagnostics.join('、')||'无')),
         note('冻结参考（同期限）比较：'+(c.ok?M.metricNames[c.metric]+' '+number(c.absolute)+'；相对 '+pct(c.relative):c.reason)),
         H('details',{},[H('summary',{text:'计算公式、资本成本与数据依据'}),note('FCFF = NOPAT + 折旧摊销 − 资本开支 − ΔNWC；PV = FCFF / (1+WACC)^t；TV = 末年 FCFF × (1+g)/(WACC−g)；EV = ΣPV + TV现值；股权价值 = EV − 净债务。预测税率不改变资本成本税率。'),H('pre',{class:'mw-json',text:JSON.stringify(p.basis,null,2)})])
