@@ -88,8 +88,9 @@
     const p=hooks.analysis?.profile?.primary,txt=[project?.name,project?.industry,project?.source?.industry,p?.name,p?.short].filter(x=>typeof x==='string').join(' ');
     return /银行|证券|保险|信托|\bbank\b|\binsurance\b|\bsecurities\b/i.test(txt);
   }
+  const hint = label => root.FinUI?.term?.(label);
   function table(head,rows){
-    return H('div',{class:'mw-scroll'},[H('table',{class:'mw-table'},[H('thead',{},[H('tr',{},head.map(x=>H('th',{},[x])))]),
+    return H('div',{class:'mw-scroll'},[H('table',{class:'mw-table'},[H('thead',{},[H('tr',{},head.map(x=>H('th',{title:hint(x)},[x])))]),
       H('tbody',{},rows.map(row=>H('tr',{},row.map(x=>H('td',{},[x])))))])]);
   }
   function updateStatus(){
@@ -138,7 +139,7 @@
       ['借款代理',b.useBorrowingsProxy?'已确认':'未授权'],['股价 / 日期',number(b.price)+' / '+(r.marketMeta.price?.asOf||'待核验')],
       ['股数（亿股）/ 日期',String(b.sharesYi??'—')+' / '+(r.marketMeta.shares?.asOf||'待核验')],
       ['WACC / 来源',pct(b.wacc)+' / '+(b.waccSource||'未知')],['基准摘要',snap.snapshotId.slice(0,16)+'…']
-    ].map(([k,v])=>H('div',{},[H('span',{text:k}),H('strong',{text:v})])));
+    ].map(([k,v])=>H('div',{},[H('span',{text:k,title:hint(k)}),H('strong',{text:v})])));
     const details=H('details',{},[H('summary',{text:'查看冻结数据来源、假设来源与完整摘要'}),H('pre',{class:'mw-json',text:JSON.stringify({sourceRef:r,sources:source,period:pm,baseCellMeta:Object.fromEntries(Object.entries(snap.input.cellMeta).map(([k,v])=>[k,v[b.index]])),assumptionMeta:snap.assumptionMeta,inputDigest:snap.inputDigest,snapshotId:snap.snapshotId},null,2)})]);
     return panel('冻结基准',[summary,details,
       note('仅用于一般非金融企业；银行、保险、证券不适用。现金按货币资金处理，少数股东权益、优先股、受限现金和租赁负债未单独调整。'),
@@ -302,7 +303,7 @@
       area.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
       btn.setAttribute('aria-pressed','true');
       detail.replaceChildren(
-        H('strong',{text:r.fiscalYear+' 年 · '+titles[fields.indexOf(k)]+'（元）'}),
+        H('strong',{title:hint(titles[fields.indexOf(k)]),text:r.fiscalYear+' 年 · '+titles[fields.indexOf(k)]+'（元）'}),
         H('div',{text:steps[k][0]}),H('div',{text:steps[k][1]+' ≈ '+n(r[k])}),
         note('联合情景 · 展示值已舍入，计算使用原精度。'),
         note('基期收入（元） '+p.basePeriod+' 年 · '+n(p.baseRevenue)+' · '+(file||'来源文件待核验')),
@@ -347,7 +348,7 @@
       H('summary',{text:'查看估值推导 · 从现金流到每股价值'}),
       note('联合情景 · '+p.basePeriod+' 年基准 · '+s.snapshot.snapshotId.slice(0,16)+'… · '+(coverage[p.debtCoverage]||'债务口径待核验')),
       ...valuationSteps(p).map(([title,formula,values])=>H('div',{},[
-        H('strong',{text:title}),H('span',{text:formula}),H('span',{text:values})
+        H('strong',{text:title,title:hint(title)}),H('span',{text:formula}),H('span',{text:values})
       ])),
       note('代入值已舍入，结果按原精度计算。负净债务按负数扣减。股价日期 '+(p.basis.marketMeta?.price?.asOf||'待核验')+'，股数日期 '+(p.basis.marketMeta?.shares?.asOf||'待核验')+'。')
     ]);
@@ -358,7 +359,7 @@
     const result=H('div',{'data-mw-result':'1'},[
       panel('估值结果 · '+(p.publicationStatus==='ready'?'可供正式复核':'待核验 / 机械试算'),[
         ...(p.publicationStatus!=='ready'?[H('p',{class:'mw-warn',text:'正式估值未通过审核条件。下方仅展示机械计算结果，非正式估值结论。'})]:[]),
-        H('div',{class:'mw-values'},[['企业价值 EV',money(p.ev)],['股权价值',money(p.equityValue)],['每股价值',number(p.perShare)],['相对现价',pct(p.upside)],['终值现值',money(p.pvTv)],['终值占比',pct(p.tvShare)]].map(([k,v])=>H('div',{},[H('span',{text:k}),H('strong',{text:v})]))),
+        H('div',{class:'mw-values'},[['企业价值 EV',money(p.ev)],['股权价值',money(p.equityValue)],['每股价值',number(p.perShare)],['相对现价',pct(p.upside)],['终值现值',money(p.pvTv)],['终值占比',pct(p.tvShare)]].map(([k,v])=>H('div',{},[H('span',{text:k,title:hint(k)}),H('strong',{text:v})]))),
         valuationEvidence(s,p),
         note('层级：'+p.level+' · WACC '+pct(p.wacc)+'（'+p.waccSource+'） · 永续增速 '+pct(p.terminalGrowth)+' · 估值时点 '+p.basis.valuationDate+(p.assumedYearEnd?'（假定年末）':'')+' · 诊断：'+(p.diagnostics.join('、')||'无')),
         note('冻结参考（同期限）比较：'+(c.ok?M.metricNames[c.metric]+' '+number(c.absolute)+'；相对 '+pct(c.relative):c.reason)),

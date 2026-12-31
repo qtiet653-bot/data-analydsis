@@ -2008,3 +2008,11 @@ table.calc-mini td { padding: 4px 8px; white-space: nowrap; }
 .hist-proof p{background:#eff5ff;margin:14px 0;padding:12px;border-radius:8px}
 .hist-proof strong{display:block;border-top:1px solid #dde6f3;padding-top:10px;margin-top:10px}
 .hist-proof div{color:#48617e}
+button.dismiss-x,.hist-proof button.dismiss-x{
+  display:inline-grid;place-items:center;width:32px;height:32px;flex:none;padding:0;
+  color:#415570;background:transparent;border-radius:8px;font:400 23px/1 Arial,sans-serif;cursor:pointer
+}
+button.dismiss-x:hover,.hist-proof button.dismiss-x:hover{background:#e8effc;color:#183d95}
+button.dismiss-x:focus-visible{outline:2px solid #345bcb;outline-offset:2px}
+.hist-proof button.dismiss-x{position:sticky;top:0;background:white}
+:is(.metric-name,.kpi-label,.hist-proof,.mw-values,.mw-facts,.mw-bridge,.mw-proof) [title],.kpi-label[title],.mw-table th[title]{cursor:help}
