@@ -101,6 +101,9 @@
     if(linked)linked.disabled=!can||!s.draft?.confirmed||!!s.conflict||!!s.old||!s.bundle?.run.result.ok;
     const save=host.querySelector('[data-mw-save]');if(save)save.disabled=!can||s.readOnly||s.conflict||!s.draft?.confirmed||s.storage!=='IndexedDB'||demo()||!s.draft.name.trim()||!s.draft.reason.trim()||knownFinancial();
     const res=host.querySelector('[data-mw-result]');if(res){res.classList.toggle('mw-stale',s.stale);res.setAttribute('aria-label',s.stale?'已失效，仅供查看':'当前试算结果');}
+    const proof=host.querySelector('.mw-proof');
+    if(proof)proof.hidden=!can;
+    host.querySelectorAll('.mw-cell').forEach(btn=>btn.disabled=!can);
     const undo=host.querySelector('[data-mw-undo]');if(undo)undo.disabled=s.readOnly||s.busy||!s.undo.length;
     const trial=host.querySelector('[data-mw-trial]');if(trial)trial.disabled=s.busy||s.readOnly||!s.draft?.confirmed||knownFinancial();
     const cmp=host.querySelector('[aria-label="对比已保存情景"]');if(cmp)cmp.disabled=!can;
@@ -270,6 +273,49 @@
     }catch(e){s.error=e.message;}
     finally{s.busy=false;if(active(s))render();}
   }
+  // Read the exact annual result shown in the table, never the live form.
+  function forecast(s,p){
+    const fields=['revenue','ebit','nopat','da','capex','dnwc','fcff','pv'];
+    const titles=['收入','EBIT','NOPAT','折旧摊销','资本开支','营运资本增量','FCFF','现值'];
+    const head=['财年',...titles];
+    const detail=H('aside',{class:'mw-proof','aria-live':'polite','aria-label':'预测计算依据'});
+    const area=H('div',{class:'mw-inspect'},[]);
+    const source=p.basis.cells?.revenue?.sourceId;
+    const matches=source?p.basis.sources.filter(x=>x.sourceId===source):[];
+    const file=matches.length===1?matches[0].fileName:null;
+    function inspect(i,k,btn){
+      const r=p.rows[i],a=r.assumptions,prev=i?p.rows[i-1].revenue:p.baseRevenue;
+      const n=number;
+      const steps={
+        revenue:['上期收入 × (1 + 营收增速)',n(prev)+' × (1 + '+pct(a.growth)+')'],
+        ebit:['收入 × EBIT 利润率',n(r.revenue)+' × '+pct(a.ebitMargin)],
+        nopat:['EBIT × (1 − 预测税率)',n(r.ebit)+' × (1 − '+pct(a.taxRate)+')'],
+        da:['收入 × 折旧摊销率',n(r.revenue)+' × '+pct(a.daRatio)],
+        capex:['收入 × 资本开支率',n(r.revenue)+' × '+pct(a.capexRatio)],
+        dnwc:['(收入 − 上期收入) × 营运资本率','('+n(r.revenue)+' − '+n(prev)+') × '+pct(a.nwcRatio)],
+        fcff:['NOPAT + 折旧摊销 − 资本开支 − 营运资本增量',
+          n(r.nopat)+' + '+n(r.da)+' − '+n(r.capex)+' − ('+n(r.dnwc)+')'],
+        pv:['FCFF ÷ (1 + WACC) 的第 '+r.year+' 次方',n(r.fcff)+' ÷ (1 + '+pct(p.wacc)+') ^ '+r.year]
+      };
+      area.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+      btn.setAttribute('aria-pressed','true');
+      detail.replaceChildren(
+        H('strong',{text:r.fiscalYear+' 年 · '+titles[fields.indexOf(k)]+'（元）'}),
+        H('div',{text:steps[k][0]}),H('div',{text:steps[k][1]+' ≈ '+n(r[k])}),
+        note('联合情景 · 展示值已舍入，计算使用原精度。'),
+        note('基期收入（元） '+p.basePeriod+' 年 · '+n(p.baseRevenue)+' · '+(file||'来源文件待核验')),
+        note('冻结基准 '+s.snapshot.snapshotId.slice(0,16)+'…'));
+    }
+    const grid=table(head,p.rows.map((r,i)=>[r.fiscalYear,...fields.map(k=>{
+      const btn=H('button',{type:'button',class:'mw-cell',text:number(r[k]),'data-proof':k,
+        'aria-label':r.fiscalYear+' 年 '+titles[fields.indexOf(k)]+' '+number(r[k])+' 元，查看计算依据',
+        'aria-pressed':'false',onclick:()=>inspect(i,k,btn)});
+      return H('span',{},[btn,H('span',{class:'mw-plain',text:number(r[k])})]);
+    })]));
+    area.append(grid,detail);
+    if(p.rows.length)inspect(0,'fcff',grid.querySelector('[data-proof=fcff]'));
+    return area;
+  }
   function resultPanel(s){
     const b=s.bundle;if(!b)return H('div',{class:'mw-empty',text:'确认冻结基准，编辑假设后点击「运行试算」。'});
     const p=b.run.result,a=b.run.attribution,c=b.comparison,sens=b.sensitivity;
@@ -281,7 +327,7 @@
         note('冻结参考（同期限）比较：'+(c.ok?M.metricNames[c.metric]+' '+number(c.absolute)+'；相对 '+pct(c.relative):c.reason)),
         H('details',{},[H('summary',{text:'计算公式、资本成本与数据依据'}),note('FCFF = NOPAT + 折旧摊销 − 资本开支 − ΔNWC；PV = FCFF / (1+WACC)^t；TV = 末年 FCFF × (1+g)/(WACC−g)；EV = ΣPV + TV现值；股权价值 = EV − 净债务。预测税率不改变资本成本税率。'),H('pre',{class:'mw-json',text:JSON.stringify(p.basis,null,2)})])
       ]),
-      panel('逐年现金流预测（元）',[table(['财年','收入','EBIT','NOPAT','折旧','Capex','ΔNWC','FCFF','现值'],p.rows.map(r=>[r.fiscalYear,...['revenue','ebit','nopat','da','capex','dnwc','fcff','pv'].map(k=>number(r[k]))])),
+      panel('逐年现金流预测（元）',[forecast(s,p),
         table(['生效假设',...C.fields.map(k=>M.labels[k])],p.rows.map(r=>[r.fiscalYear,...C.fields.map(k=>pct(r.assumptions[k]))]))]),
       panel('两因素归因 · 相对编辑零冲击路径',[note(a.ok?M.metricNames[a.metric]+'：增速 '+number(a.first)+'；利润率 '+number(a.second)+'；合计 '+number(a.total)+'；交互 '+number(a.interaction)+'（已分摊，不重复相加）':'归因不可用：'+a.reason),
         table(['情景','EV（元）','股权价值（元）','每股（元/股）','发布状态'],[['零冲击',b.run.baseline],['增速单项',b.run.growth],['利润率单项',b.run.margin],['联合冲击',p]].map(([n,r])=>[n,number(r.ev),number(r.equityValue),number(r.perShare),r.publicationStatus||'unavailable'])),

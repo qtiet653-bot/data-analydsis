@@ -1977,3 +1977,16 @@ table.calc-mini td { padding: 4px 8px; white-space: nowrap; }
   .wb-actions{width:100%;gap:6px}
   .wb-actions button,.wb-actions #wbGlass{padding:0 10px;gap:5px}
 }
+
+/* PR11: one table across layout switches. */
+.mw-cell{font:inherit;padding:0;font-variant-numeric:tabular-nums}
+.app:not(.wb) .mw-cell,.wb .mw-plain{display:none}
+.app:not(.wb) .mw-proof{display:none}
+.wb .mw-inspect{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+.wb .mw-proof{background:var(--brand-soft);padding:14px;border-radius:12px;display:grid;gap:7px;font-size:13px;line-height:1.65;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.wb .mw-cell:enabled{color:var(--brand-700);padding:4px;border-radius:5px}
+.wb .mw-cell:enabled:hover{background:#e4eeff}
+.wb .mw-cell:enabled[aria-pressed=true]{color:white;background:#244bb5}
+@media(min-width:1280px){
+  .wb .mw-inspect{grid-template-columns:minmax(0,1fr) 268px;align-items:start}
+}
