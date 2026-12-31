@@ -31,6 +31,20 @@ const {once}=require('node:events');
     await el('#wbToggle').waitFor();
     assert.equal(await el('#wbHome').isVisible(),false);
     await click('#wbToggle');await el('.wb-empty').waitFor();
+    const glassOn = () => el('#wbGlass').getAttribute('aria-pressed');
+    assert.equal(await glassOn(),'true');
+    await click('#wbGlass');
+    assert.equal(await el('.wb-ribbon').isVisible(),false);
+    await page.reload();await el('.wb-empty').waitFor();
+    assert.equal(await glassOn(),'false');
+    await click('#wbGlass');
+    assert.equal(await el('.wb-ribbon').isVisible(),true);
+    await page.emulateMedia({forcedColors:'active'});
+    await page.waitForFunction(()=>document.querySelector('#wbGlass').disabled);
+    assert.equal(await glassOn(),'false');
+    await page.emulateMedia({forcedColors:'none'});
+    await page.waitForFunction(()=>!document.querySelector('#wbGlass').disabled);
+    assert.equal(await glassOn(),'true');
     await click('[data-wb-target=getCenterBtn]');
     await page.waitForFunction(()=>GetUI.isOpen());await page.keyboard.press('Escape');
     await page.waitForFunction(()=>!GetUI.isOpen());
@@ -70,7 +84,7 @@ const {once}=require('node:events');
     assert.equal(JSON.stringify(saved.data),original);assert.equal(saved.localOnly,true);
     await page.setViewportSize({width:390,height:768});
     await click('#wbCompact');
-    for(const width of [1920,1093,910,768,390]){
+    for(const width of [1920,1241,1093,910,768,320,390]){
       await page.setViewportSize({width,height:640});
       assert(await page.evaluate(()=>document.querySelector('#wbHome').scrollWidth<=document.querySelector('#wbHome').clientWidth));
     }
@@ -78,6 +92,6 @@ const {once}=require('node:events');
     await click('[data-wb-target=labOpen]');await el('dialog.lab-dialog').waitFor();
     await page.keyboard.press('Escape');
     assert.deepEqual(errors,[]);
-    console.log('PASS PR10 · classic / home / filters / dirty draft / single revision / responsive / offline');
+    console.log('PASS PR10 · classic / home / glass / filters / dirty draft / single revision / responsive / offline');
   }finally{await browser?.close();server.closeAllConnections();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

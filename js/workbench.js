@@ -23,6 +23,25 @@ window.InsightWorkbench = (() => {
     Store.usage().then(info => {
       byId('wbStorage').textContent = info.mode === 'IndexedDB' ? 'IndexedDB' : '降级存储 · 无法保存建模修订';
     }).catch(() => { byId('wbStorage').textContent = '存储状态未知'; });
+    const glass = byId('wbGlass'), glassKey = 'insight.ui.glass.v1';
+    const reduced = matchMedia('(prefers-reduced-transparency: reduce), (forced-colors: active)');
+    let preferGlass = true;
+    try { preferGlass = localStorage.getItem(glassKey) !== '0'; } catch {}
+    function updateGlass() {
+      const on = preferGlass && !reduced.matches;
+      app.classList.toggle('wb-glass', on);
+      glass.setAttribute('aria-pressed',String(on));
+      glass.disabled = reduced.matches;
+      glass.title = reduced.matches ? '已遵循系统显示设置' : on ? '关闭玻璃效果' : '开启玻璃效果';
+    }
+    glass.onclick = () => {
+      preferGlass = !preferGlass;
+      updateGlass();
+      try { localStorage.setItem(glassKey, preferGlass ? '1' : '0'); }
+      catch { toast('本次切换有效，浏览器未保存显示偏好',true); }
+    };
+    reduced.addEventListener('change', updateGlass);
+    updateGlass();
     let filter = 'all', enabled = false, loading = false, lastFocus;
     function showHome(on) {
       if (on && home.hidden) {
@@ -58,7 +77,7 @@ window.InsightWorkbench = (() => {
         rows.length ? '选择下方项目打开原工作区' : '导入本机表格或财报，或从旧版备份恢复';
       const q = search.value.trim().toLowerCase();
       const found = rows.filter(p => (filter === 'all' || p.mode === filter) && String(p.name).toLowerCase().includes(q));
-      byId('wbCount').textContent = found.length + ' / ' + rows.length;
+      byId('wbCount').textContent = found.length === rows.length ? rows.length : found.length + ' / ' + rows.length;
       list.replaceChildren();
       for (const p of found) {
         const btn = node('button','wb-row');
@@ -67,7 +86,7 @@ window.InsightWorkbench = (() => {
         name.title = p.name;
         btn.append(node('span',fin?'wb-tag fin':'wb-tag',fin?'财务':'数据'),name,
           node('span','wb-meta',describe(p)),node('span','wb-date',p.createdAt ? new Date(p.createdAt).toLocaleDateString('zh-CN') : '—'),
-          node('span','wb-enter','打开 ›'));
+          node('span','wb-enter','打开'));
         btn.onclick = async () => {
           if (loading) return;
           loading = true;
@@ -78,7 +97,7 @@ window.InsightWorkbench = (() => {
         };
         list.append(btn);
       }
-      if (!found.length) list.append(node('p','wb-empty',rows.length?'没有匹配的项目，请调整分类或搜索词。':'当前浏览器下还没有项目。以前使用过 Insight？请先核对右侧的原入口。'));
+      if (!found.length) list.append(node('p','wb-empty',rows.length?'没有匹配的项目，请调整分类或搜索词。':'当前浏览器下还没有项目。以前使用过 Insight？请先核对本机环境中的入口。'));
     }
     function describe(p) {
       return p.mode === 'fin' ? p.periods.length + ' 期 · ' + p.revisions + ' 个已存修订' + (p.restricted?' · 禁用云端':'')
