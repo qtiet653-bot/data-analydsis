@@ -60,6 +60,22 @@ const {once}=require('node:events');
     if(process.env.INSIGHT_UI_CAPTURE)await page.screenshot({path:process.env.INSIGHT_UI_CAPTURE});
     await click('[data-wb-filter=fin]');assert.equal(await el('.wb-row').count(),2);
     await el('#wbSearch').fill('星海');await click('.wb-row');
+    await click('[data-history=roe]');
+    const hist=el('.hist-proof[open]');
+    assert.match(await hist.innerText(),/36\.4%/);
+    assert.match(await hist.innerText(),/2024/);
+    await page.keyboard.press('Escape');
+    await button('财务比率');
+    const keys=await page.evaluate(()=>Fin.METRICS.map(m=>m.key));
+    for(const key of keys){
+      await el('[data-ratio="'+key+'"]').last().click();
+      assert(await hist.locator('strong').count()>=2,key);
+      if(key==='roic')assert.match(await hist.innerText(),/借款代理/);
+      await hist.locator('button').click();
+    }
+    await el('[data-ratio=revGrowth]').first().click();
+    assert.match(await hist.innerText(),/缺少唯一可比/);
+    await page.keyboard.press('Escape');
     await button('情景建模');await click('.mw-confirm input');
     const growth=page.getByLabel('营收增速冲击',{exact:true});
     await growth.fill('-200');
@@ -81,6 +97,8 @@ const {once}=require('node:events');
     await page.setViewportSize({width:390,height:768});
     assert(await bridge.evaluate(b=>b.scrollWidth<=b.clientWidth));
     await page.setViewportSize({width:1366,height:768});
+    await page.setViewportSize({width:1280,height:720});
+    assert(await el(".mw-inspect .mw-scroll").evaluate(b=>b.scrollWidth<=b.clientWidth),"1280 forecast overflow");
     const proof=el('.mw-proof');
     assert.match(await proof.innerText(),/2026 年 · FCFF/);
     await el('[data-proof=pv]').nth(1).press('Enter');
@@ -135,7 +153,7 @@ const {once}=require('node:events');
       assert.match(await el('.mw-bridge > div').nth(3).innerText(),/≈/);
     }
     assert.deepEqual(errors,[]);
-    console.log('PASS PR11 · forecast / valuation / stale / undo / partial outputs');
+    console.log('PASS PR11 · history / forecast / valuation / stale / undo / partial outputs');
     console.log('PASS PR10 · classic / home / glass / filters / dirty draft / single revision / responsive / offline');
   }finally{await browser?.close();server.closeAllConnections();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -557,6 +557,10 @@ window.FinUI = (function () {
       h('span', { class: 'kpi-sub', text: r.grade === 'A' ? '优秀' : r.grade === 'B' ? '良好' : r.grade === 'C' ? '一般' : '偏弱' })
     ]);
     cards.push(grade);
+    if (i >= 0) ['revenue','netProfit','grossMargin','roe','debtRatio'].forEach((key,j)=>{
+      cards[j].appendChild(h('button',{type:'button',class:'hist-link','data-history':key,
+        text:'查看依据',onclick:()=>historyProof(key,i)}));
+    });
 
     return h('div', { class: 'kpi-row' }, cards);
   }
@@ -905,6 +909,82 @@ window.FinUI = (function () {
     return wrap;
   }
 
+  // Explain the engine's selected period without recalculating the displayed ratio.
+  function historyProof(key, i) {
+    const metric = F.METRICS.find(m => m.key === key);
+    const detail = analysis.ratios.details[key]?.[i];
+    const prev = F.priorIndex(model, i);
+    const inputs = new Map();
+    const amount = v => Number.isFinite(v) ? v.toLocaleString('zh-CN', { maximumFractionDigits: 8 }) : '缺失';
+    function read(k, j = i) {
+      if (j < 0) return '缺少可比上年';
+      const v = F.valueAt(model, k, j);
+      inputs.set(k + '/' + j, { k, j, v });
+      return labelOf(k) + '〔' + model.periods[j] + '〕' + amount(v);
+    }
+    function avg(k) {
+      const cur = read(k);
+      if (!Number.isFinite(F.valueAt(model,k,i))) return cur;
+      return prev >= 0 && Number.isFinite(F.valueAt(model,k,prev))
+        ? '((' + cur + ' + ' + read(k,prev) + ') ÷ 2)'
+        : cur + '（无可比上年值，使用期末值）';
+    }
+    const divide = (a,b) => a + ' ÷ ' + b;
+    const diff = (a,b) => '(' + read(a) + ' − ' + read(b) + ')';
+    const turn = (a,b) => divide(read(a),avg(b));
+    function growth(k) {
+      const cur = read(k), prior = read(k,prev);
+      return divide('(' + cur + ' − ' + prior + ')','|' + prior + '|');
+    }
+    const formulas = {
+      grossMargin:()=>divide(read('grossProfit'),read('revenue')),
+      opMargin:()=>divide(read('operatingProfit'),read('revenue')),
+      netMargin:()=>divide(read('netProfit'),read('revenue')),
+      roe:()=>turn('netProfit','equity'), roa:()=>turn('netProfit','totalAssets'),
+      roic:()=>read('ebit') + ' × (1 − ' + divide(model.cellMeta?.tax?.[i]?.signReversed ? '−(' + read('tax') + ')' : read('tax'),read('totalProfit')) +
+        ') ÷ (' + read('equity') + ' + ' + read('interestDebt') + ')',
+      revGrowth:()=>growth('revenue'), npGrowth:()=>growth('netProfit'), taGrowth:()=>growth('totalAssets'),
+      debtRatio:()=>divide(read('totalLiabilities'),read('totalAssets')),
+      currentRatio:()=>divide(read('currentAssets'),read('currentLiabilities')),
+      quickRatio:()=>divide(diff('currentAssets','inventory'),read('currentLiabilities')),
+      intCover:()=>divide(read('ebit'),read('finance')) + '（财务费用须为正）',
+      taTurn:()=>turn('revenue','totalAssets'), invTurn:()=>turn('cost','inventory'),
+      arTurn:()=>turn('revenue','receivables'),
+      ccc:()=> '365 ÷ (' + turn('cost','inventory') + ') + 365 ÷ (' + turn('revenue','receivables') +
+        ') − 365 ÷ (' + turn('cost','payables') + ')',
+      ocfRatio:()=>divide(read('ocf'),read('netProfit')),
+      fcfMargin:()=>divide(diff('ocf','capex'),read('revenue')),
+      capexIntensity:()=>divide(read('capex'),read('revenue'))
+    };
+    const formula = metric ? formulas[key]?.() : read(key);
+    const value = metric ? analysis.ratios.series[key][i] : F.valueAt(model,key,i);
+    const title = model.periods[i] + ' · ' + (metric ? metric.label : labelOf(key));
+    const dlg = h('dialog',{class:'hist-proof','aria-label':title});
+    const line = (tag,text) => dlg.appendChild(h(tag,{text}));
+    dlg.appendChild(h('button',{type:'button',text:'关闭',onclick:()=>dlg.close()}));
+    line('h3',title + '　' + (metric ? fmtMetric(value,metric.fmt) : amount(value) + ' 元'));
+    line('p',formula || '暂无公式');
+    if (!Number.isFinite(value)) line('p',detail?.reason || '无法计算，请核对缺失科目及分母。');
+    if (detail?.coverage === 'borrowingsOnly') line('p','借款代理口径，未覆盖全部有息负债。');
+    line('h4','科目依据 · 金额统一为元，计算使用原精度');
+    for (const {k,j,v} of inputs.values()) {
+      const c = model.cellMeta?.[k]?.[j] || {};
+      const matches = (model.sources || []).filter(s => c.sourceId && s.sourceId === c.sourceId);
+      const file = matches.length === 1 && matches[0].fileName;
+      const kind = c.kind === 'derived' ? '推导' : c.kind === 'reported' ? '原表' : '待核验';
+      line('strong',model.periods[j] + ' · ' + labelOf(k) + '　' + amount(v) + '　' + kind);
+      if (c.kind === 'derived') {
+        line('div',[c.formula,...(c.inputs || []).map((name,n)=>labelOf(name) + ' ' + amount(c.inputValues?.[n]))].filter(Boolean).join(' · '));
+      }
+      line('div',[file || '来源文件待核验',c.statement,c.originalLabel,c.originalPeriod,
+        c.originalUnit && '原单位 ' + c.originalUnit,c.page && '第 ' + c.page + ' 页',
+        c.column && '数据列 ' + c.column,c.signReversed && '已反转符号',c.reason].filter(Boolean).join(' · '));
+    }
+    dlg.addEventListener('close',()=>dlg.remove(),{once:true});
+    document.body.appendChild(dlg);
+    dlg.showModal();
+  }
+
   function ratioGroupCard(groupKey) {
     const metrics = F.METRICS.filter(function (m) { return m.group === groupKey; });
     const series = analysis.ratios.series;
@@ -917,7 +997,10 @@ window.FinUI = (function () {
         return h('td', {
           class: 'num' + (i === analysis.ratios.latestIndex ? ' latest' : ''),
           title: analysis.ratios.details[m.key]?.[i]?.reason || (m.key==='roic'&&analysis.ratios.details.roic[i]?.coverage==='borrowingsOnly'?'简化 ROIC（借款代理口径）':null)
-        }, [h('span', { text: fmtMetric(v, m.fmt) })]);
+        }, [h('span', { class:'hist-plain', text: fmtMetric(v, m.fmt) }),
+          h('button',{type:'button',class:'hist-link','data-ratio':m.key,'data-index':i,
+            'aria-label':model.periods[i] + ' ' + m.label + ' 查看依据 ' + fmtMetric(v,m.fmt),
+            text:fmtMetric(v,m.fmt),onclick:()=>historyProof(m.key,i)})]);
       });
       return h('tr', null, [
         h('td', { class: 'metric-name' }, [
