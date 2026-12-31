@@ -62,7 +62,7 @@ const EXPECTED_ORDER = [
   'js/linked.js', 'js/model-book.js', 'js/panel.js', 'js/reconcile.js', 'js/lab-ui.js',
   'js/imp-text.js', 'js/imp-analyze.js',
   'js/imp-pdf.js', 'js/imp-fetch.js',
-  'js/get-ui.js', 'js/app.js'
+  'js/get-ui.js', 'js/workbench.js', 'js/app.js'
 ];
 
 /* 旧云端版留下的模块，不应再出现在线上；被替换成空壳（很短）视为已清理 */

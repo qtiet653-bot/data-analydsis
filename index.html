@@ -26,6 +26,7 @@
       </div>
     </div>
 
+    <button id="wbGo" hidden><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10 12 3l9 7v10h-6v-7H9v7H3z"/></svg>项目首页</button>
     <div class="mode-switch" id="modeSwitch">
       <button class="mode-btn active" data-mode="data">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M21 12a8 8 0 11-4.5-7.2M21 4v5h-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -46,6 +47,7 @@
     <nav class="ds-list" id="dsList"></nav>
 
     <div class="side-foot">
+      <button id="wbToggle" class="foot-action" hidden>试用新版工作台</button>
       <div class="local-badge" id="connBadge"><i></i>本地模式</div>
       <p id="connText">数据存于本机浏览器；仅「网址导入」「A 股抓取」会直接请求对应外部站点</p>
       <button class="foot-action" id="labOpen" data-demo-hide="1" aria-haspopup="dialog">建模与研究 · 预览</button>
@@ -56,6 +58,65 @@
   <!-- ============ 主区域 ============ -->
   <main class="main">
 
+    <button id="wbCompact" hidden>试用新版工作台</button>
+    <button id="wbTop">‹ 项目首页</button>
+    <section id="wbHome" hidden aria-labelledby="wbTitle">
+      <header><div><button id="wbMenu">☰ 导航</button><h1 id="wbTitle" tabindex="-1">项目首页</h1></div>
+        <div class="wb-actions">
+          <button id="wbGlass" aria-pressed="false"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>玻璃效果</button>
+          <button class="wb-primary" data-wb-target="getCenterBtn"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m-5 5 5-5 5 5M3 14v5q0 2 2 2h14q2 0 2-2v-5"/></svg>导入数据</button>
+        </div></header>
+      <div class="wb-grid">
+        <div class="wb-content">
+          <section class="wb-current">
+            <svg class="wb-ribbon" aria-hidden="true" viewBox="0 0 500 230" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="wbIce" x2=".45" y2="1">
+                  <stop stop-color="#fff"/><stop offset=".28" stop-color="#a7efff"/><stop offset=".67" stop-color="#669cff"/><stop offset="1" stop-color="#d3dbff"/>
+                </linearGradient>
+                <linearGradient id="wbBlue" x2=".87" y2=".4">
+                  <stop stop-color="#bbdbff"/><stop offset=".45" stop-color="#78aeff"/><stop offset=".68" stop-color="#486de7"/><stop offset=".84" stop-color="#848eff"/><stop offset="1" stop-color="#bddfff"/>
+                </linearGradient>
+                <linearGradient id="wbLight" x2=".13" y2="1">
+                  <stop stop-color="white" stop-opacity=".88"/><stop offset=".4" stop-color="#a9ffff" stop-opacity=".34"/><stop offset=".94" stop-color="#588fff" stop-opacity=".65"/>
+                </linearGradient>
+              </defs>
+              <g stroke="white" stroke-opacity=".8">
+                <path fill="url(#wbIce)" d="M0 206C210 226 307 -102 526 61V260H0Z"/>
+                <path fill="url(#wbBlue)" d="M0 217C252 283 324 -62 535 122V250H0Z"/>
+                <path fill="url(#wbLight)" d="M0 215C201 37 297 286 526 -52V245H0Z"/>
+                <path fill="url(#wbLight)" d="M0 246C234 2 352 339 534 27V250H0Z"/>
+                <path fill="url(#wbBlue)" opacity=".66" d="M75 255C249 65 413 295 523 105V255Z"/>
+              </g>
+            </svg>
+            <small>当前工作区</small><h2 id="wbRecent"></h2><p id="wbState"></p>
+            <button id="wbResume" class="wb-primary">继续工作<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></section>
+          <section class="wb-box">
+            <header><h2>项目库 <small id="wbCount" aria-live="polite"></small></h2>
+              <label class="wb-search"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15 15l6 6"/></svg><input type="search" id="wbSearch" aria-label="搜索项目" placeholder="搜索项目名称"></label></header>
+            <div class="wb-tabs">
+              <button data-wb-filter="all" aria-pressed="true">全部</button>
+              <button data-wb-filter="fin" aria-pressed="false">财务模型</button>
+              <button data-wb-filter="data" aria-pressed="false">数据集</button>
+              <small>按创建时间倒序</small>
+            </div>
+            <div id="wbList"></div>
+          </section>
+        </div>
+        <div class="wb-content">
+          <section class="wb-box"><h2>常用工具</h2>
+            <button class="wb-tool" data-wb-target="labOpen"><span><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18M8 15l4-5 3 2 6-8m-5 0h5v5"/></svg></span>建模与研究<small>三表、金融机构、面板研究</small></button>
+            <button class="wb-tool" data-wb-target="backupBtn"><span><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 1 2 5M3 6v6h6m3-5v5l3 2"/></svg></span>备份与恢复<small>数据、问答与已存修订</small></button>
+            <p class="wb-notice"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v5m0-9v.3"/></svg>研究窗口的临时输入不随备份保存，请在关闭前单独导出。</p>
+          </section>
+          <section class="wb-box"><h2>本机环境</h2>
+            <dl><dt>当前入口</dt><dd id="wbOrigin"></dd><dt>保存位置</dt><dd id="wbStorage">检查中</dd></dl>
+            <div class="wb-status"><p id="wbNetwork"></p><p id="wbCloud"></p></div>
+            <details><summary>找不到原来的项目？</summary><p>请使用原来的浏览器和个人配置。普通入口 8931 与云端入口 8939 分开存储。回到原入口导出备份，再核对恢复范围。请勿清除站点数据。</p></details>
+          </section>
+        </div>
+      </div>
+    </section>
     <div class="view" id="dataView">
     <!-- 空状态 -->
     <div class="empty" id="emptyState">
@@ -226,6 +287,7 @@
 <script src="js/imp-pdf.js"></script>
 <script src="js/imp-fetch.js"></script>
 <script src="js/get-ui.js"></script>
+<script src="js/workbench.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
