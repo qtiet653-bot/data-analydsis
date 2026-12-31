@@ -1,5 +1,6 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
+const linked=require('../js/linked');
 const {annual}=require('../js/fin-core');
 const {limits,Fault,check,exact,secret,matches,read,authorize}=require('./policy');
 const {prepare,execute}=require('./tasks');
@@ -133,6 +134,11 @@ function createApi({scriptToken,mockPort,ollama,cloud,cloudTimeoutMs=30000,timeo
     const input=await read(req,limits.requestBytes);
     if(s)check(s===authenticated(req),401,'SESSION');
     if(valuation){
+      if(input?.engineVersion===linked.linked||input?.engineVersion===linked.capital){
+        const result=linked.run(input);
+        check(result.ok,422,result.diagnostics[0]);
+        return result;
+      }
       const result=annual(input);
       check(result.ok,422,result.diagnostics[0]);
       return {...result,waccSource:'caller'};
