@@ -26,6 +26,7 @@
       </div>
     </div>
 
+    <button id="wbGo" hidden>项目首页</button>
     <div class="mode-switch" id="modeSwitch">
       <button class="mode-btn active" data-mode="data">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M21 12a8 8 0 11-4.5-7.2M21 4v5h-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -46,6 +47,7 @@
     <nav class="ds-list" id="dsList"></nav>
 
     <div class="side-foot">
+      <button id="wbToggle" class="foot-action" hidden>试用新版工作台</button>
       <div class="local-badge" id="connBadge"><i></i>本地模式</div>
       <p id="connText">数据存于本机浏览器；仅「网址导入」「A 股抓取」会直接请求对应外部站点</p>
       <button class="foot-action" id="labOpen" data-demo-hide="1" aria-haspopup="dialog">建模与研究 · 预览</button>
@@ -56,6 +58,41 @@
   <!-- ============ 主区域 ============ -->
   <main class="main">
 
+    <button id="wbCompact" hidden>试用新版工作台</button>
+    <button id="wbTop">‹ 项目首页</button>
+    <section id="wbHome" hidden aria-labelledby="wbTitle">
+      <header><div><button id="wbMenu">☰ 导航</button><span class="wb-kicker">INSIGHT　 /　 WORKSPACE</span><h1 id="wbTitle" tabindex="-1">项目首页</h1></div>
+        <button class="wb-primary" data-wb-target="getCenterBtn">＋ 导入数据</button></header>
+      <div class="wb-grid">
+        <div class="wb-content">
+          <section class="wb-current"><small>当前工作区</small><h2 id="wbRecent"></h2><p id="wbState"></p>
+            <button id="wbResume" class="wb-primary">继续工作　→</button></section>
+          <section class="wb-box">
+            <header><h2>项目库 <small id="wbCount" aria-live="polite"></small></h2>
+              <input type="search" id="wbSearch" aria-label="搜索项目" placeholder="搜索项目名称"></header>
+            <div class="wb-tabs">
+              <button data-wb-filter="all" aria-pressed="true">全部</button>
+              <button data-wb-filter="fin" aria-pressed="false">财务模型</button>
+              <button data-wb-filter="data" aria-pressed="false">数据集</button>
+              <small>按创建时间倒序</small>
+            </div>
+            <div id="wbList"></div>
+          </section>
+        </div>
+        <div class="wb-content">
+          <section class="wb-box"><h2>常用工具</h2>
+            <button class="wb-tool" data-wb-target="labOpen">建模与研究　↗<small>三表联动、金融机构、公司面板</small></button>
+            <button class="wb-tool" data-wb-target="backupBtn">备份与恢复　↗<small>数据集、问答与已存情景修订</small></button>
+            <p class="wb-notice">研究窗口内的临时输入不在备份中，关闭前请单独导出。</p>
+          </section>
+          <section class="wb-box"><h2>本机环境</h2>
+            <dl><dt>当前入口</dt><dd id="wbOrigin"></dd><dt>保存位置</dt><dd id="wbStorage">检查中</dd></dl>
+            <p id="wbNetwork"></p><p id="wbCloud"></p>
+            <details><summary>找不到原来的项目？</summary><p>请使用原来的浏览器和个人配置。普通入口 8931 与云端入口 8939 分开存储。回到原入口导出备份，再核对恢复范围。请勿清除站点数据。</p></details>
+          </section>
+        </div>
+      </div>
+    </section>
     <div class="view" id="dataView">
     <!-- 空状态 -->
     <div class="empty" id="emptyState">
@@ -226,6 +263,7 @@
 <script src="js/imp-pdf.js"></script>
 <script src="js/imp-fetch.js"></script>
 <script src="js/get-ui.js"></script>
+<script src="js/workbench.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

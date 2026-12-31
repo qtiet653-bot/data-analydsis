@@ -221,6 +221,7 @@
   "js/reconcile.js",
   "js/scenario.js",
   "js/store.js",
+  "js/workbench.js",
   "samples/区域销售.csv",
   "samples/服务日志.log",
   "samples/订单数据.json",

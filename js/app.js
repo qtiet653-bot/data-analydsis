@@ -62,7 +62,9 @@
 
   /* ---------------- 侧边栏 ---------------- */
 
+  let workbench;
   function renderSidebar() {
+    workbench?.render();
     const list = $('dsList');
     list.innerHTML = '';
 
@@ -142,13 +144,16 @@
       id: m.id,
       name: m.name,
       periods: m.periods || (m.meta && m.meta.periods) || [],
+      revisions: m.modeling?.scenarios?.length || 0,
+      restricted: !!(m.localOnly || m.sensitive),
       createdAt: m.createdAt
     };
   }
 
   /* ---------------- 模式切换 ---------------- */
 
-  function switchMode(mode) {
+  function switchMode(mode, targetId) {
+    workbench?.exit();
     if (state.mode === mode) return;
     if(state.mode==='fin'&&window.FinUI){if(!FinUI.canLeave())return;FinUI.leave();}
     state.mode = mode;
@@ -163,7 +168,7 @@
     renderSidebar();
     if (mode === 'fin') {
       if (window.FinUI) {
-        if (state.finList.length) openFinModel(state.finId || state.finList[0].id);
+        if (state.finList.length) return openFinModel(targetId || state.finId || state.finList[0].id);
         else FinUI.renderEmpty();
       }
     } else if (state.ds) {
@@ -252,7 +257,12 @@
         return;
       }
     }
-    await createDataset(U.buildDataset(name, matrix));
+    const dataset = U.buildDataset(name, matrix);
+    if (state.mode === 'fin') {
+      switchMode('data');
+      if (state.mode !== 'data') throw Error('已取消切换，保留原草稿');
+    }
+    await createDataset(dataset);
   }
 
   function showEmpty() {
@@ -1465,6 +1475,31 @@
     // 纯本地模式：数据存 IndexedDB，无需登录，直接进入工作区
     await loadWorkspace();
 
+    if (!demoOn && window.InsightWorkbench && location.hash !== '#demo') {
+      try {
+        workbench = InsightWorkbench.mount({
+          projects: () => state.finList.map(p => ({...p, mode:'fin'}))
+            .concat(state.list.map(p => ({...p, mode:'data'}))),
+          current: () => state.mode === 'fin'
+            ? {id: FinUI.current()?.id, status: window.ModelingUI?.summary?.()}
+            : {id: state.ds?.id},
+          open: async p => {
+            if (state.busy) return toast('请等待当前问答完成');
+            if (p.mode === 'fin') {
+              if (state.mode === 'fin') return openFinModel(p.id);
+              return switchMode('fin',p.id);
+            }
+            switchMode('data');
+            if (state.mode === 'data') await selectDataset(p.id);
+          },
+          openSidebar, closeSidebar, toast
+        });
+      } catch (error) {
+        $('app').classList.remove('wb','wb-home');
+        $('wbHome').hidden = true;
+        toast('新版工作台加载失败，已保留经典界面',true);
+      }
+    }
     if (demoOn) {
       Demo.enterUI();
       // 演示包只有财务模型时，直接进入财务分析页

@@ -343,5 +343,8 @@
           ...['csv','md','json'].map((k,i)=>H('button',{class:'btn-ghost sm',text:['导出 CSV','导出 Markdown','导出 JSON'][i],'data-mw-export':k,onclick:()=>download(k)}))])]));
     updateStatus();
   }
-  root.ModelingUI=Object.freeze({mount,clear,canLeave,parseDraft});
+  root.ModelingUI=Object.freeze({mount,clear,canLeave,parseDraft,
+    summary:()=>!state?'':state.busy?'建模处理中':state.conflict?'版本冲突 · 保留草稿':
+      state.dirty?(state.stale?'未保存草稿 · 待试算':'已试算 · 未保存'):state.readOnly?'历史修订 · 只读':''
+  });
 })(globalThis);
