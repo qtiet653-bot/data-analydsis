@@ -88,8 +88,9 @@
     const p=hooks.analysis?.profile?.primary,txt=[project?.name,project?.industry,project?.source?.industry,p?.name,p?.short].filter(x=>typeof x==='string').join(' ');
     return /银行|证券|保险|信托|\bbank\b|\binsurance\b|\bsecurities\b/i.test(txt);
   }
+  const hint = label => root.FinUI?.term?.(label);
   function table(head,rows){
-    return H('div',{class:'mw-scroll'},[H('table',{class:'mw-table'},[H('thead',{},[H('tr',{},head.map(x=>H('th',{},[x])))]),
+    return H('div',{class:'mw-scroll'},[H('table',{class:'mw-table'},[H('thead',{},[H('tr',{},head.map(x=>H('th',{title:hint(x)},[x])))]),
       H('tbody',{},rows.map(row=>H('tr',{},row.map(x=>H('td',{},[x])))))])]);
   }
   function updateStatus(){
@@ -101,6 +102,11 @@
     if(linked)linked.disabled=!can||!s.draft?.confirmed||!!s.conflict||!!s.old||!s.bundle?.run.result.ok;
     const save=host.querySelector('[data-mw-save]');if(save)save.disabled=!can||s.readOnly||s.conflict||!s.draft?.confirmed||s.storage!=='IndexedDB'||demo()||!s.draft.name.trim()||!s.draft.reason.trim()||knownFinancial();
     const res=host.querySelector('[data-mw-result]');if(res){res.classList.toggle('mw-stale',s.stale);res.setAttribute('aria-label',s.stale?'已失效，仅供查看':'当前试算结果');}
+    const bridge=host.querySelector('.mw-bridge');
+    if(bridge)bridge.hidden=!can;
+    const proof=host.querySelector('.mw-proof');
+    if(proof)proof.hidden=!can;
+    host.querySelectorAll('.mw-cell').forEach(btn=>btn.disabled=!can);
     const undo=host.querySelector('[data-mw-undo]');if(undo)undo.disabled=s.readOnly||s.busy||!s.undo.length;
     const trial=host.querySelector('[data-mw-trial]');if(trial)trial.disabled=s.busy||s.readOnly||!s.draft?.confirmed||knownFinancial();
     const cmp=host.querySelector('[aria-label="对比已保存情景"]');if(cmp)cmp.disabled=!can;
@@ -133,7 +139,7 @@
       ['借款代理',b.useBorrowingsProxy?'已确认':'未授权'],['股价 / 日期',number(b.price)+' / '+(r.marketMeta.price?.asOf||'待核验')],
       ['股数（亿股）/ 日期',String(b.sharesYi??'—')+' / '+(r.marketMeta.shares?.asOf||'待核验')],
       ['WACC / 来源',pct(b.wacc)+' / '+(b.waccSource||'未知')],['基准摘要',snap.snapshotId.slice(0,16)+'…']
-    ].map(([k,v])=>H('div',{},[H('span',{text:k}),H('strong',{text:v})])));
+    ].map(([k,v])=>H('div',{},[H('span',{text:k,title:hint(k)}),H('strong',{text:v})])));
     const details=H('details',{},[H('summary',{text:'查看冻结数据来源、假设来源与完整摘要'}),H('pre',{class:'mw-json',text:JSON.stringify({sourceRef:r,sources:source,period:pm,baseCellMeta:Object.fromEntries(Object.entries(snap.input.cellMeta).map(([k,v])=>[k,v[b.index]])),assumptionMeta:snap.assumptionMeta,inputDigest:snap.inputDigest,snapshotId:snap.snapshotId},null,2)})]);
     return panel('冻结基准',[summary,details,
       note('仅用于一般非金融企业；银行、保险、证券不适用。现金按货币资金处理，少数股东权益、优先股、受限现金和租赁负债未单独调整。'),
@@ -270,18 +276,96 @@
     }catch(e){s.error=e.message;}
     finally{s.busy=false;if(active(s))render();}
   }
+  // Read the exact annual result shown in the table, never the live form.
+  function forecast(s,p){
+    const fields=['revenue','ebit','nopat','da','capex','dnwc','fcff','pv'];
+    const titles=['收入','EBIT','NOPAT','折旧摊销','资本开支','营运资本增量','FCFF','现值'];
+    const head=['财年',...titles];
+    const detail=H('aside',{class:'mw-proof','aria-live':'polite','aria-label':'预测计算依据'});
+    const area=H('div',{class:'mw-inspect'},[]);
+    const source=p.basis.cells?.revenue?.sourceId;
+    const matches=source?p.basis.sources.filter(x=>x.sourceId===source):[];
+    const file=matches.length===1?matches[0].fileName:null;
+    function inspect(i,k,btn){
+      const r=p.rows[i],a=r.assumptions,prev=i?p.rows[i-1].revenue:p.baseRevenue;
+      const n=number;
+      const steps={
+        revenue:['上期收入 × (1 + 营收增速)',n(prev)+' × (1 + '+pct(a.growth)+')'],
+        ebit:['收入 × EBIT 利润率',n(r.revenue)+' × '+pct(a.ebitMargin)],
+        nopat:['EBIT × (1 − 预测税率)',n(r.ebit)+' × (1 − '+pct(a.taxRate)+')'],
+        da:['收入 × 折旧摊销率',n(r.revenue)+' × '+pct(a.daRatio)],
+        capex:['收入 × 资本开支率',n(r.revenue)+' × '+pct(a.capexRatio)],
+        dnwc:['(收入 − 上期收入) × 营运资本率','('+n(r.revenue)+' − '+n(prev)+') × '+pct(a.nwcRatio)],
+        fcff:['NOPAT + 折旧摊销 − 资本开支 − 营运资本增量',
+          n(r.nopat)+' + '+n(r.da)+' − '+n(r.capex)+' − ('+n(r.dnwc)+')'],
+        pv:['FCFF ÷ (1 + WACC) 的第 '+r.year+' 次方',n(r.fcff)+' ÷ (1 + '+pct(p.wacc)+') ^ '+r.year]
+      };
+      area.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+      btn.setAttribute('aria-pressed','true');
+      detail.replaceChildren(
+        H('strong',{title:hint(titles[fields.indexOf(k)]),text:r.fiscalYear+' 年 · '+titles[fields.indexOf(k)]+'（元）'}),
+        H('div',{text:steps[k][0]}),H('div',{text:steps[k][1]+' ≈ '+n(r[k])}),
+        note('联合情景 · 展示值已舍入，计算使用原精度。'),
+        note('基期收入（元） '+p.basePeriod+' 年 · '+n(p.baseRevenue)+' · '+(file||'来源文件待核验')),
+        note('冻结基准 '+s.snapshot.snapshotId.slice(0,16)+'…'));
+    }
+    const grid=table(head,p.rows.map((r,i)=>[r.fiscalYear,...fields.map(k=>{
+      const btn=H('button',{type:'button',class:'mw-cell',text:number(r[k]),'data-proof':k,
+        'aria-label':r.fiscalYear+' 年 '+titles[fields.indexOf(k)]+' '+number(r[k])+' 元，查看计算依据',
+        'aria-pressed':'false',onclick:()=>inspect(i,k,btn)});
+      return H('span',{},[btn,H('span',{class:'mw-plain',text:number(r[k])})]);
+    })]));
+    area.append(grid,detail);
+    if(p.rows.length)inspect(0,'fcff',grid.querySelector('[data-proof=fcff]'));
+    return area;
+  }
+  // Display only. Preserve signed values and the recorded result of this run.
+  function valuationSteps(p){
+    const n=number, rate=pct, last=p.rows.at(-1), years=p.rows.length;
+    const term='('+rate(p.wacc)+' − ('+rate(p.terminalGrowth)+'))';
+    const equityGap=p.netDebt==null?'净债务未核实，保留企业价值':'股权价值不可用';
+    const shareGap=p.equityValue==null?equityGap:p.shares==null?'缺少可核验股数':'每股价值不可用';
+    function step(title,formula,values,value,gap,format=n){
+      return [title,formula,Number.isFinite(value)?values+' ≈ '+format(value):gap];
+    }
+    return [
+      step('预测期现值（元）','各年 FCFF 现值之和',p.rows.map(r=>n(r.pv)).join(' + '),p.pvFcff,'预测期现值不可用'),
+      step('终值（元）','末年 FCFF × (1 + 永续增速) ÷ (WACC − 永续增速)',
+        n(last.fcff)+' × (1 + '+rate(p.terminalGrowth)+') ÷ '+term,p.tv,'终值不可用'),
+      step('终值现值（元）','终值 ÷ (1 + WACC) ^ 预测年数',n(p.tv)+' ÷ (1 + '+rate(p.wacc)+') ^ '+years,p.pvTv,'终值现值不可用'),
+      step('企业价值（元）','预测期现值 + 终值现值',n(p.pvFcff)+' + '+n(p.pvTv),p.ev,'企业价值不可用'),
+      step('股权价值（元）','企业价值 − 净债务',n(p.ev)+' − ('+n(p.netDebt)+')',p.equityValue,equityGap),
+      step('每股价值（元/股）','股权价值 ÷ 股数（股）',n(p.equityValue)+' ÷ '+n(p.shares),p.perShare,shareGap),
+      step('相对现价','每股价值 ÷ 现价 − 1',n(p.perShare)+' ÷ '+n(p.price)+' − 1',p.upside,
+        p.perShare==null?shareGap:p.price==null?'缺少可用现价':'相对现价不可用',rate),
+      step('终值占比','终值现值 ÷ 企业价值',n(p.pvTv)+' ÷ '+n(p.ev),p.tvShare,
+        p.ev<=0?'企业价值非正，不展示占比':'占比不可用',rate)
+    ];
+  }
+  function valuationEvidence(s,p){
+    const coverage={borrowingsOnly:'仅借款代理，未覆盖全部有息负债',reportedTotal:'已披露有息负债总额'};
+    return H('details',{class:'mw-bridge'},[
+      H('summary',{text:'查看估值推导 · 从现金流到每股价值'}),
+      note('联合情景 · '+p.basePeriod+' 年基准 · '+s.snapshot.snapshotId.slice(0,16)+'… · '+(coverage[p.debtCoverage]||'债务口径待核验')),
+      ...valuationSteps(p).map(([title,formula,values])=>H('div',{},[
+        H('strong',{text:title,title:hint(title)}),H('span',{text:formula}),H('span',{text:values})
+      ])),
+      note('代入值已舍入，结果按原精度计算。负净债务按负数扣减。股价日期 '+(p.basis.marketMeta?.price?.asOf||'待核验')+'，股数日期 '+(p.basis.marketMeta?.shares?.asOf||'待核验')+'。')
+    ]);
+  }
   function resultPanel(s){
     const b=s.bundle;if(!b)return H('div',{class:'mw-empty',text:'确认冻结基准，编辑假设后点击「运行试算」。'});
     const p=b.run.result,a=b.run.attribution,c=b.comparison,sens=b.sensitivity;
     const result=H('div',{'data-mw-result':'1'},[
       panel('估值结果 · '+(p.publicationStatus==='ready'?'可供正式复核':'待核验 / 机械试算'),[
         ...(p.publicationStatus!=='ready'?[H('p',{class:'mw-warn',text:'正式估值未通过审核条件。下方仅展示机械计算结果，非正式估值结论。'})]:[]),
-        H('div',{class:'mw-values'},[['企业价值 EV',money(p.ev)],['股权价值',money(p.equityValue)],['每股价值',number(p.perShare)],['相对现价',pct(p.upside)],['终值现值',money(p.pvTv)],['终值占比',pct(p.tvShare)]].map(([k,v])=>H('div',{},[H('span',{text:k}),H('strong',{text:v})]))),
+        H('div',{class:'mw-values'},[['企业价值 EV',money(p.ev)],['股权价值',money(p.equityValue)],['每股价值',number(p.perShare)],['相对现价',pct(p.upside)],['终值现值',money(p.pvTv)],['终值占比',pct(p.tvShare)]].map(([k,v])=>H('div',{},[H('span',{text:k,title:hint(k)}),H('strong',{text:v})]))),
+        valuationEvidence(s,p),
         note('层级：'+p.level+' · WACC '+pct(p.wacc)+'（'+p.waccSource+'） · 永续增速 '+pct(p.terminalGrowth)+' · 估值时点 '+p.basis.valuationDate+(p.assumedYearEnd?'（假定年末）':'')+' · 诊断：'+(p.diagnostics.join('、')||'无')),
         note('冻结参考（同期限）比较：'+(c.ok?M.metricNames[c.metric]+' '+number(c.absolute)+'；相对 '+pct(c.relative):c.reason)),
         H('details',{},[H('summary',{text:'计算公式、资本成本与数据依据'}),note('FCFF = NOPAT + 折旧摊销 − 资本开支 − ΔNWC；PV = FCFF / (1+WACC)^t；TV = 末年 FCFF × (1+g)/(WACC−g)；EV = ΣPV + TV现值；股权价值 = EV − 净债务。预测税率不改变资本成本税率。'),H('pre',{class:'mw-json',text:JSON.stringify(p.basis,null,2)})])
       ]),
-      panel('逐年现金流预测（元）',[table(['财年','收入','EBIT','NOPAT','折旧','Capex','ΔNWC','FCFF','现值'],p.rows.map(r=>[r.fiscalYear,...['revenue','ebit','nopat','da','capex','dnwc','fcff','pv'].map(k=>number(r[k]))])),
+      panel('逐年现金流预测（元）',[forecast(s,p),
         table(['生效假设',...C.fields.map(k=>M.labels[k])],p.rows.map(r=>[r.fiscalYear,...C.fields.map(k=>pct(r.assumptions[k]))]))]),
       panel('两因素归因 · 相对编辑零冲击路径',[note(a.ok?M.metricNames[a.metric]+'：增速 '+number(a.first)+'；利润率 '+number(a.second)+'；合计 '+number(a.total)+'；交互 '+number(a.interaction)+'（已分摊，不重复相加）':'归因不可用：'+a.reason),
         table(['情景','EV（元）','股权价值（元）','每股（元/股）','发布状态'],[['零冲击',b.run.baseline],['增速单项',b.run.growth],['利润率单项',b.run.margin],['联合冲击',p]].map(([n,r])=>[n,number(r.ev),number(r.equityValue),number(r.perShare),r.publicationStatus||'unavailable'])),

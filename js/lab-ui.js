@@ -374,7 +374,7 @@
       buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
     }
     tabs.append(...buttons);
-    dialog.append(div('lab-head',div('mw-head',el('h2',{},'建模与研究 · 预览'),btn('关闭预览',close)),tabs,
+    dialog.append(div('lab-head',div('mw-head',el('h2',{},'建模与研究 · 预览'),el('button',{type:'button',className:'dismiss-x','aria-label':'关闭预览',onclick:close},'×')),tabs,
       note('在浏览器内计算，不调用 AI。输入仅本次保留，关闭前请导出。结果均待核验。')),body);
     dialog.oncancel=e=>{e.preventDefault();close();};
     dialog.addEventListener('input',()=>{dirty=true;});

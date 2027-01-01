@@ -844,7 +844,7 @@
           h('h3', { text: '新建数据集' }),
           h('p', { text: '支持任意行列的结构化数据，字段类型会自动识别' })
         ]),
-        h('button', { class: 'icon-btn', html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>', onClick: closeModal })
+        h('button', { type:'button', class:'icon-btn dismiss-x', 'aria-label':'关闭', text:'×', onClick:closeModal })
       ]),
       tabs,
       h('div', { class: 'modal-body' }, [panes.file, panes.paste, panes.manual]),
@@ -1002,7 +1002,7 @@
     openModal([
       h('div', { class: 'modal-head' }, [
         h('div', {}, [h('h3', { text: '重命名数据集' }), h('p', { text: '仅修改显示名称，不影响数据' })]),
-        h('button', { class: 'icon-btn', html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>', onClick: closeModal })
+        h('button', { type:'button', class:'icon-btn dismiss-x', 'aria-label':'关闭', text:'×', onClick:closeModal })
       ]),
       h('div', { class: 'modal-body' }, [h('div', { class: 'field' }, [h('label', { text: '名称' }), input])]),
       h('div', { class: 'modal-foot' }, [err, h('div', { class: 'btns' }, [
@@ -1031,7 +1031,7 @@
     openModal([
       h('div', { class: 'modal-head' }, [
         h('div', {}, [h('h3', { text: '删除数据集' }), h('p', { text: '「' + ds.name + '」及其对话记录将被永久删除' })]),
-        h('button', { class: 'icon-btn', html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>', onClick: closeModal })
+        h('button', { type:'button', class:'icon-btn dismiss-x', 'aria-label':'关闭', text:'×', onClick:closeModal })
       ]),
       h('div', { class: 'modal-body' }, [
         h('p', { style: { fontSize: '12.5px', color: 'var(--text-2)', lineHeight: '1.7' }, text: '删除后无法恢复。如果只是暂时不用，可以保留它，随时回来继续分析。' })
@@ -1102,7 +1102,7 @@
           h('h3', { text: '导出演示包' }),
           h('p', { text: '生成只读 JSON 快照，仅包含所选数据集；不含建模修订、历史问题和凭据字段' })
         ]),
-        h('button', { class: 'icon-btn', text: '关闭', onClick: closeModal })
+        h('button', { type:'button', class:'icon-btn dismiss-x', 'aria-label':'关闭', text:'×', onClick:closeModal })
       ]),
       h('div', { class: 'modal-body' }, choices.map(function (c) {
         return h('button', {
@@ -1216,7 +1216,7 @@
           h('h3', { text: '备份与恢复' }),
           h('p', { text: '数据只存在当前浏览器，清缓存、换设备或重装浏览器都会丢失——请定期把备份另存到浏览器之外' })
         ]),
-        h('button', { class: 'icon-btn', title: '关闭', onClick: closeModal }, '关闭')
+        h('button', { type:'button', class:'icon-btn dismiss-x', 'aria-label':'关闭', text:'×', onClick:closeModal })
       ]),
       h('div', { class: 'modal-body' }, [
         h('div', { class: 'field' }, [
@@ -1295,7 +1295,7 @@
           h('h3', { text: '这是演示模式' }),
           h('p', { text: '数据来自打包好的只读快照，任何修改都不会写入本机' })
         ]),
-        h('button', { class: 'icon-btn', text: '关闭', onClick: closeModal })
+        h('button', { type:'button', class:'icon-btn dismiss-x', 'aria-label':'关闭', text:'×', onClick:closeModal })
       ]),
       h('div', { class: 'modal-body' }, [
         h('p', { style: { fontSize: '13px', lineHeight: '1.8', color: 'var(--text-2)' } },
